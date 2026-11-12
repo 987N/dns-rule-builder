@@ -26,6 +26,8 @@ uv run dns-rule-builder diff <旧版本ID> <新版本ID>
 
 ## 自定义规则
 
+家庭网络中的域名分流需求（包括生产规则台入口、策略组影响范围、部署与实流量验收）见 HomeLab [域名规则变更流程](../../network/docs/rule-change-workflow.md)。本节仅说明本地自定义规则格式；类别绑定的逻辑策略不能自动证明单个站点使用了预期节点。
+
 创建本地文件 `data/custom-rules.yaml`（该目录被 Git 忽略，不会纳入代码提交）：
 
 ```yaml

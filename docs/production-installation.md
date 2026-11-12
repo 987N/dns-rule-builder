@@ -1,6 +1,6 @@
 # Production installation plan
 
-This document records the D3 installation and first manual migration for the separate DockerWorkspace Compose stack. The migration has completed target activation and bounded DNS/HTTP checks; see the [production migration receipt](production-migration-receipt-2026-10-11.md) for the authoritative command results and current Caddy/old-review status. The managed production rules are no longer on the legacy version.
+This document records the D3 installation and first manual migration for the separate HomeLab NAS stack. The migration has completed target activation and bounded DNS/HTTP checks; see the [production migration receipt](production-migration-receipt-2026-10-11.md) for the authoritative command results and current Caddy/old-review status. The managed production rules are no longer on the legacy version.
 
 The formal Builder Release `rules-215d045c6b3fb94f017bba7721e22f1c774824d1564d530baccb5213234c09ea` is active on both NAS and VM104. It was built from code `c20c91e` and image `ghcr.io/987n/dns-rule-builder@sha256:66f3b197be352fb1f2a379e21a4512ef60fb5b4ac6d0ff53bfd4a1a5d0196721`. It contains 60 enabled categories, 59 nonempty categories, 2,416 domain rules and 63 Providers. Main and gateway checks returned 84 DNS `NOERROR` results; 22 EXACT/SUFFIX probes passed, and limited HTTPS requests returned Baidu `200`, Google `204`, and OpenAI `401`. These are bounded checks, not universal service or client coverage.
 
@@ -10,7 +10,7 @@ The final reviewed Builder image digest and target-agent pack must be taken from
 
 ## Current boundary
 
-The candidate Compose stack is `DockerWorkspace/compose/stacks/dns-rule-builder/compose.yaml`. It requires `DNS_RULE_BUILDER_IMAGE` to be set to the final reviewed immutable GHCR digest, runs as `10001:10001` with a read-only root filesystem and no added capabilities, has no Docker socket, and stores application state only in `/vol1/1000/DockerData/dns-rule-builder`. It mounts the target configuration and each secret as a separate read-only file. The web listener is limited to `127.0.0.1:18081` and the existing `snell_default` gateway `172.27.0.1:18081`; the container listens on `8080` and exposes `/healthz` for its health check.
+The candidate Compose stack is `nas/stacks/dns-rule-builder/compose.yaml`. It requires `DNS_RULE_BUILDER_IMAGE` to be set to the final reviewed immutable GHCR digest, runs as `10001:10001` with a read-only root filesystem and no added capabilities, has no Docker socket, and stores application state only in `/vol1/1000/DockerData/dns-rule-builder`. It mounts the target configuration and each secret as a separate read-only file. The web listener is limited to `127.0.0.1:18081` and the existing `snell_default` gateway `172.27.0.1:18081`; the container listens on `8080` and exposes `/healthz` for its health check.
 
 The `homegateway-review` state and its prior deployment materials are retained for rollback. The final status of the existing `rules.lclwf.date` route and whether the old review container has been stopped are recorded in the production migration receipt. The intended upstream for the existing hostname is:
 
