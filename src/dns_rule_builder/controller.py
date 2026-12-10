@@ -89,11 +89,11 @@ def validate_state(state: object, project_root: Path) -> dict:
             raise BuildError("直连例外必须是规范小写域名")
     exclusion_keys = set()
     for item in state["approved_exclusions"]:
-        fields = {"category", "domain", "match_type", "reviewer", "reviewed_at", "reason"}
+        fields = {"category", "domain", "match_type"}
         evidence_fields = {"source_id", "source_key", "source_file", "raw_sha256"}
-        allowed_fields = fields | evidence_fields | {"build_task_id"}
+        allowed_fields = fields | evidence_fields | {"build_task_id", "reviewed_at", "reviewer", "reason"}
         if not isinstance(item, dict) or not fields.issubset(item) or set(item) - allowed_fields:
-            raise BuildError("来源排除项必须包含类别、域名、匹配类型、审核人、时间和理由")
+            raise BuildError("来源排除项必须包含类别、域名和匹配类型；审核人和理由为可选旧字段")
         evidence_present = bool(set(item) & evidence_fields)
         if "build_task_id" in item and not evidence_present:
             raise BuildError("构建任务 ID 只能与完整来源签名一起保存")
@@ -119,13 +119,17 @@ def validate_state(state: object, project_root: Path) -> dict:
         try:
             if canonical_domain(domain) != domain:
                 raise BuildError("来源排除域名必须使用规范小写形式")
-            reviewed_at = item["reviewed_at"]
-            if not isinstance(reviewed_at, str) or datetime.fromisoformat(reviewed_at.replace("Z", "+00:00")).tzinfo is None:
-                raise BuildError("来源排除审核时间必须包含时区")
         except (ValueError, TypeError) as exc:
             raise BuildError(f"来源排除项无效：{exc}") from exc
-        if any(not isinstance(item[key], str) or not item[key].strip() or len(item[key]) > maximum for key, maximum in (("reviewer", 100), ("reason", 500))):
-            raise BuildError("来源排除项必须填写审核人和 500 字以内理由")
+        if any(field in item for field in ("reviewer", "reason")) and not all(isinstance(item.get(field), str) and item[field].strip() for field in ("reviewer", "reason")):
+            raise BuildError("来源排除旧审核备注字段必须成对提供且非空")
+        if "reviewed_at" in item:
+            try:
+                reviewed_at = item["reviewed_at"]
+                if not isinstance(reviewed_at, str) or datetime.fromisoformat(reviewed_at.replace("Z", "+00:00")).tzinfo is None:
+                    raise BuildError("来源排除时间必须包含时区")
+            except (ValueError, TypeError) as exc:
+                raise BuildError("来源排除时间无效") from exc
         key = (category, domain, match_type)
         if key in exclusion_keys:
             raise BuildError("来源排除项重复")
@@ -290,7 +294,19 @@ class TaskRunner:
         synced = self.store.get("synced") or {}
         if not synced.get("commit"):
             return
-        self.store.create_task("build", {"data_commit": synced["commit"], "daily": True, "schedule_date": day, "intent": "scheduled_apply"})
+        payload = {"data_commit": synced["commit"], "daily": True, "schedule_date": day, "intent": "scheduled_apply"}
+        try:
+            state_bytes, blob_sha = self._retry(lambda: self.client_factory().get_contents("rules-data/state.yaml", synced["commit"]), attempts=2)
+            state = yaml.safe_load(state_bytes)
+            if not isinstance(blob_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", blob_sha):
+                raise BuildError("daily rules state has no valid Git blob SHA")
+            normalized = validate_state(state, self.project_root)
+            payload.update({"draft_blob_sha": blob_sha, "draft_state_sha256": state_fingerprint(normalized, self.project_root)})
+        except (BuildError, GitHubError, OSError, ValueError, TypeError, AttributeError, RuntimeError, yaml.YAMLError):
+            # Keep scheduled builds running; the missing snapshot disables only the
+            # per-rule review action, which will direct the operator to rebuild.
+            payload["review_snapshot_missing"] = True
+        self.store.create_task("build", payload)
         self.store.put("daily_enqueued_date", day)
 
     @staticmethod

@@ -513,9 +513,6 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             if not isinstance(draft, dict) or not isinstance(draft.get("state"), dict):
                 return JSONResponse({"error": "请先从 GitHub 载入规则状态"}, status_code=409)
             item = {key: payload.get(key) for key in ("category", "domain", "match_type")}
-            reviewer, reason = payload.get("reviewer"), payload.get("reason")
-            if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 100 or not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
-                return JSONResponse({"error": "必须填写审核人和 500 字以内的排除理由"}, status_code=422)
             if not isinstance(item["category"], str) or not isinstance(item["domain"], str) or not isinstance(item["match_type"], str) or item["match_type"] not in {"EXACT", "SUFFIX"} or canonical_domain(item["domain"]) != item["domain"]:
                 return JSONResponse({"error": "来源类别、规范域名或匹配类型无效"}, status_code=422)
             blocked_task_id = payload.get("blocked_task_id")
@@ -538,6 +535,8 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 run_id = task_payload.get("run_id") if isinstance(task_payload, dict) else None
                 draft_blob_sha = task_payload.get("draft_blob_sha") if isinstance(task_payload, dict) else None
                 draft_state_sha256 = task_payload.get("draft_state_sha256") if isinstance(task_payload, dict) else None
+                if draft_blob_sha is None or draft_state_sha256 is None:
+                    return JSONResponse({"error": "此自动构建未保存同步草稿快照；请在当前同步草稿上重新构建后再处理这条规则"}, status_code=409)
                 try:
                     valid_request_id = isinstance(request_id, str) and str(uuid.UUID(request_id)) == request_id
                 except (ValueError, TypeError, AttributeError):
@@ -579,7 +578,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 if not candidate.is_symlink():
                     return JSONResponse({"error": "请先构建并校验候选版本，或提供匹配的阻断构建审核任务"}, status_code=409)
                 return JSONResponse({"error": "候选版本中没有匹配的上游来源规则"}, status_code=422)
-            item.update({"reviewer": reviewer.strip(), "reviewed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "reason": reason.strip()})
+            item["reviewed_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             if evidence_task_id:
                 item.update({key: source_rule[key] for key in ("source_id", "source_key", "source_file", "raw_sha256")})
                 item["build_task_id"] = evidence_task_id

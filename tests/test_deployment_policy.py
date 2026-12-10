@@ -347,6 +347,12 @@ def test_daily_scheduler_keeps_0417_shanghai_and_enqueues_apply_once(tmp_path, m
 
     runner, _, _, _, _, _, _ = setup_application(tmp_path)
     runner.store.put("synced", {"commit": "d" * 40})
+    state = {"schema_version": 1, "categories": {}, "rules": [], "force_direct": [], "approved_exclusions": [], "shared_domain_reviews": []}
+    class StateClient:
+        def get_contents(self, path, ref):
+            assert path == "rules-data/state.yaml" and ref == "d" * 40
+            return yaml.safe_dump(state, allow_unicode=True).encode(), "a" * 40
+    runner.client_factory = StateClient
     class Clock(datetime):
         minute = 16
         @classmethod
@@ -362,6 +368,8 @@ def test_daily_scheduler_keeps_0417_shanghai_and_enqueues_apply_once(tmp_path, m
     assert len(tasks) == 1
     assert tasks[0]["payload"]["intent"] == "scheduled_apply"
     assert tasks[0]["payload"]["data_commit"] == "d" * 40
+    assert tasks[0]["payload"]["draft_blob_sha"] == "a" * 40
+    assert len(tasks[0]["payload"]["draft_state_sha256"]) == 64
 
 
 def test_unknown_target_transport_blocks_before_preparation(tmp_path):

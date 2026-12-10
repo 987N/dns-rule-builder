@@ -289,7 +289,7 @@ def test_authenticated_web_save_ci_poll_and_candidate_download(tmp_path):
     assert client.get("/api/tasks").status_code == 401
 
 
-@pytest.mark.parametrize("case", ["wrong_task", "missing_hash", "suffix", "missing_binding", "cross_task"])
+@pytest.mark.parametrize("case", ["wrong_task", "missing_hash", "suffix", "missing_binding", "cross_task", "missing_snapshot"])
 def test_blocked_build_exclusion_requires_bound_exact_source_evidence(tmp_path, case):
     project = fixture_project(tmp_path / "project")
     data_root = tmp_path / "persistent"
@@ -304,6 +304,11 @@ def test_blocked_build_exclusion_requires_bound_exact_source_evidence(tmp_path, 
     if case == "missing_binding":
         stored = app.state.store.task(task_id)
         del stored["payload"]["publish_review"]["request_id"]
+        app.state.store.update_task_payload(task_id, stored["payload"])
+    if case == "missing_snapshot":
+        stored = app.state.store.task(task_id)
+        stored["payload"].pop("draft_blob_sha", None)
+        stored["payload"].pop("draft_state_sha256", None)
         app.state.store.update_task_payload(task_id, stored["payload"])
     if case == "cross_task":
         stored = app.state.store.task(task_id)
@@ -322,7 +327,49 @@ def test_blocked_build_exclusion_requires_bound_exact_source_evidence(tmp_path, 
         payload["match_type"] = "SUFFIX"
     response = client.post("/api/exclusions", json=payload, headers={"X-CSRF-Token": csrf})
     assert response.status_code in {409, 422}
+    if case == "missing_snapshot":
+        assert response.json()["error"] == "此自动构建未保存同步草稿快照；请在当前同步草稿上重新构建后再处理这条规则"
     assert app.state.store.get("draft")["state"]["approved_exclusions"] == []
+
+
+def test_daily_blocked_build_exclusion_uses_saved_synced_snapshot(tmp_path, monkeypatch):
+    import dns_rule_builder.controller as controller
+
+    project = fixture_project(tmp_path / "project")
+    data_root = tmp_path / "persistent"
+    token_path, password_path, session_path = secrets_for(tmp_path)
+    client_factory = lambda: FakeGitHubService(project)
+    app = create_app(Settings(project, data_root, "987N", "dns-rule-builder", token_path, password_path, session_path, False), client_factory=client_factory, start_worker=False)
+    client = TestClient(app)
+    csrf = client.post("/login", json={"password": "private-admin-password-123"}).json()["csrf"]
+    remote = client_factory()
+    synced_state = yaml.safe_load(remote.state_bytes)
+    app.state.store.put("draft", {"state": synced_state, "base_sha": remote.state_sha, "dirty": False})
+    app.state.store.put("synced", {"commit": DATA_SHA})
+
+    from datetime import datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 10, 14, 4, 18, tzinfo=tz)
+
+    monkeypatch.setattr(controller, "datetime", Clock)
+    app.state.runner._schedule_daily()
+    task = app.state.store.tasks()[0]
+    assert task["payload"]["draft_blob_sha"] == remote.state_sha
+    assert len(task["payload"]["draft_state_sha256"]) == 64
+    request_id = str(uuid.uuid4())
+    rule = {"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT", "source_id": "blackmatrix7", "source_key": "Demo/Demo.list", "source_file": "rule/Surge/Demo/Demo.list", "raw_sha256": "b" * 64}
+    review = {"run_id": 17, "request_id": request_id, "data_commit": DATA_SHA, "code_commit": CODE_SHA, "release_id": "a" * 64,
+              "publish_blockers": [{"reason": "new or expanded shared infrastructure rule scope requires review", "rules": [rule]}]}
+    app.state.store.update_task_payload(task["id"], {**task["payload"], "request_id": request_id, "code_commit": CODE_SHA, "run_id": 17, "publish_review": review})
+    app.state.store.update_task(task["id"], "blocked", "review required")
+    response = client.post("/api/exclusions", json={"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT", "blocked_task_id": task["id"]}, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200, response.text
+    saved = app.state.store.get("draft")["state"]["approved_exclusions"][0]
+    assert saved["build_task_id"] == task["id"] and saved["raw_sha256"] == "b" * 64
+    assert "reviewer" not in saved and "reason" not in saved
 
 
 def test_blocked_build_exact_exclusion_uses_verified_task_signature(tmp_path):
@@ -336,13 +383,14 @@ def test_blocked_build_exact_exclusion_uses_verified_task_signature(tmp_path):
         {"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT", "source_id": "blackmatrix7", "source_key": "Demo/Demo.list", "source_file": "rule/Surge/Demo/Demo.list", "raw_sha256": "b" * 64},
         {"category": "demo", "domain": "telemetry2.example.net", "match_type": "EXACT", "source_id": "blackmatrix7", "source_key": "Demo/Demo.list", "source_file": "rule/Surge/Demo/Demo.list", "raw_sha256": "c" * 64},
     ]}])
-    payload = {"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT", "reviewer": "admin", "reason": "精确遥测主机排除", "blocked_task_id": task_id}
+    payload = {"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT", "blocked_task_id": task_id}
     response = client.post("/api/exclusions", json=payload, headers={"X-CSRF-Token": csrf})
     assert response.status_code == 200, response.text
     saved = app.state.store.get("draft")["state"]["approved_exclusions"][0]
     assert saved["raw_sha256"] == "b" * 64
     assert saved["build_task_id"] == task_id
     assert saved["source_id"] == "blackmatrix7"
+    assert "reviewer" not in saved and "reason" not in saved
     assert app.state.store.get("draft")["dirty"] is True
     payload["domain"] = "telemetry2.example.net"
     response = client.post("/api/exclusions", json=payload, headers={"X-CSRF-Token": csrf})

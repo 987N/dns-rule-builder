@@ -712,11 +712,11 @@ class Builder:
                     self.exclusion_report.append(row)
                     continue
             else:
-                base_fields = {"category", "domain", "match_type", "reviewer", "reviewed_at", "reason"}
+                base_fields = {"category", "domain", "match_type"}
                 evidence_fields = {"source_id", "source_key", "source_file", "raw_sha256"}
-                allowed_fields = base_fields | evidence_fields | {"build_task_id"}
+                allowed_fields = base_fields | evidence_fields | {"build_task_id", "reviewed_at", "reviewer", "reason"}
                 if not isinstance(item, dict) or not base_fields.issubset(item) or set(item) - allowed_fields:
-                    row["reason"] = "user exclusion requires exactly category/domain/match_type/reviewer/reviewed_at/reason"
+                    row["reason"] = "user exclusion requires category/domain/match_type and only supported source evidence fields"
                     self.exclusion_report.append(row)
                     continue
                 evidence_present = bool(set(item) & evidence_fields)
@@ -729,7 +729,15 @@ class Builder:
                     domain = canonical_domain(raw_domain) if isinstance(raw_domain, str) else None
                 except ValueError:
                     domain = None
-                review_fields_valid = all(isinstance(item.get(field), str) and item[field].strip() for field in ("reviewer", "reviewed_at", "reason"))
+                review_fields_valid = True
+                if any(field in item for field in ("reviewer", "reason")):
+                    review_fields_valid = all(isinstance(item.get(field), str) and item[field].strip() for field in ("reviewer", "reason"))
+                if "reviewed_at" in item:
+                    try:
+                        reviewed_at = item["reviewed_at"]
+                        review_fields_valid = review_fields_valid and isinstance(reviewed_at, str) and datetime.fromisoformat(reviewed_at.replace("Z", "+00:00")).tzinfo is not None
+                    except (TypeError, ValueError):
+                        review_fields_valid = False
                 if not isinstance(category, str) or category not in self.categories or domain != raw_domain or match_type not in {"EXACT", "SUFFIX"} or not review_fields_valid:
                     row["reason"] = "invalid category, canonical domain, match type, or review metadata"
                     self.exclusion_report.append(row)

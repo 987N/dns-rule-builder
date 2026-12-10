@@ -143,7 +143,7 @@ def test_approved_telemetry_exclusion_is_exact_and_parent_still_blocks_direct_ex
     source.write_text("DOMAIN,telemetry.example.net\nDOMAIN-SUFFIX,telemetry.example.net\n")
     # A custom exact rule with the same semantic key survives upstream exclusion.
     (root / "data/custom-rules.yaml").write_text(json.dumps({"rules": [{"domain": "telemetry.example.net", "match_type": "EXACT", "category": "demo"}], "force_direct": ["telemetry.example.net"]}))
-    exclusion = {"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT", "reviewer": "admin", "reviewed_at": "2026-10-10T00:00:00Z", "reason": "排除已审核的统计主机"}
+    exclusion = {"category": "demo", "domain": "telemetry.example.net", "match_type": "EXACT"}
     (root / "data/approved-exclusions.yaml").write_text(yaml.safe_dump({"exclusions": [exclusion]}, allow_unicode=True, sort_keys=False))
     result = Builder(root, source_root).build(tmp_path / "out")
     manifest = verify_manifest(result.output_dir)

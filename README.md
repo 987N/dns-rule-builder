@@ -49,7 +49,7 @@ G3 阶段候选的审核、目标语义和部署开关结果是历史验收快�
 
 `config/categories.yaml` 列出首批候选服务以及保守禁用的宽泛类别。未知规则保存在 `reports/unsupported.json`。新出现的不支持语法、启用分类无有效规则、分类数量较上个成功版本减少超过 30%、未解决的跨策略冲突、Provider 顺序循环或自定义直连范围冲突都会要求人工审核，并阻止部署。Provider、策略组和类别标识会在输出前校验。
 
-已知共享域名由 `config/shared-domains.yaml` 驱动；只有与本次实际规则相符的条目才会写入证据报告。未审核且命中的共享域名会阻止部署。审批记录属于 `rules-data/state.yaml`，必须带审核人、日期和理由，并进入候选身份。Schema 1 可选字段 `unsupported_dispositions` 保存对具体 unsupported 规则签名的处置；字段缺省等价于 `[]`。数据同步会保留这类精确处置，code-managed baseline 仍独立生效，不会被空的数据分支字段清除。
+已知共享域名由 `config/shared-domains.yaml` 驱动；只有与本次实际规则相符的条目才会写入证据报告。未审核且命中的共享域名会阻止部署。共享域名范围审核仍需要明确确认；来源排除操作不要求填写审核人或理由，服务端记录时间和来源签名；针对阻断报告的来源排除仅限 `EXACT` 条目。旧排除数据中的审核人和理由仍受支持。Schema 1 可选字段 `unsupported_dispositions` 保存对具体 unsupported 规则签名的处置；字段缺省等价于 `[]`。数据同步会保留这类精确处置，code-managed baseline 仍独立生效，不会被空的数据分支字段清除。
 
 ## GitHub 工作流
 
