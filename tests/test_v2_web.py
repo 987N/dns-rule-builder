@@ -193,3 +193,26 @@ def test_regional_release_refuses_old_agent(monkeypatch, tmp_path):
     with pytest.raises(TargetV4Error, match="固定区域"):
         transport.stage("unused", {"provider_policy_map": {"Demo": "RouteJP"}}, tmp_path)
     assert operations == ["status"]
+
+
+def test_dashboard_update_pins_synced_rules_and_rejects_changed_draft(admin):
+    client, store, _, _ = admin
+    draft = {"state": custom_state(), "dirty": False, "base_sha": "b" * 40}
+    store.put("synced", {"commit": DATA_SHA})
+    store.put("synced_state", draft["state"])
+    store.put("draft", draft)
+    assert client.get("/api/updates/status").json()["enabled"] is False
+    assert client.post("/api/updates/run", json={"release_id": "wrong"}).status_code == 422
+    assert client.post("/api/updates/run", json={}, headers={"If-Match": "stale"}).status_code == 409
+    changed = custom_state()
+    changed["rules"][0]["domain"] = "changed.example.org"
+    store.put("draft", {**draft, "state": changed, "dirty": True})
+    assert client.post("/api/updates/run", json={}).status_code == 409
+    store.put("draft", draft)
+    response = client.post("/api/updates/run", json={})
+    assert response.status_code == 202, response.text
+    task = store.task(response.json()["task_id"])
+    assert task["payload"]["data_commit"] == DATA_SHA
+    assert task["payload"]["draft_blob_sha"] == draft["base_sha"]
+    assert task["payload"]["intent"] == "generate_and_apply"
+    assert len(task["payload"]["draft_state_sha256"]) == 64

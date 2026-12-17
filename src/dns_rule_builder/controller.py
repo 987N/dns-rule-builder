@@ -498,7 +498,7 @@ class TaskRunner:
             payload = {**payload, "phase": "building", "data_commit": saved["commit"]}
             self.store.update_task_payload(task_id, payload)
         if payload.get("phase") in {"building", "dispatching", "polling", "downloading"}:
-            build_payload = {key: payload[key] for key in ("data_commit", "code_commit", "request_id", "phase", "run_id") if key in payload}
+            build_payload = {key: payload[key] for key in ("data_commit", "code_commit", "request_id", "phase", "run_id", "draft_blob_sha", "draft_state_sha256") if key in payload}
             built = self._build(task_id, build_payload)
             next_phase = "applying" if payload.get("intent") == "generate_and_apply" else "preparing"
             payload = {**self.store.task(task_id)["payload"], "phase": next_phase, "release_id": built["release_id"], "prepare_request_id": str(uuid.uuid4())}
@@ -753,10 +753,22 @@ class TaskRunner:
             os.replace(rules_dir, final_dir)
         newest_local = (self.store.get("synced") or {}).get("commit")
         newest_remote = self._retry(lambda: client.get_branch_head("rules-data"))
-        stale = newest_local != data_commit or newest_remote != data_commit or bool((self.store.get("draft") or {}).get("dirty"))
+        draft = self.store.get("draft") or {}
+        dirty = bool(draft.get("dirty"))
+        if dirty:
+            # A restored or edited draft can be marked dirty even when its
+            # normalized content equals the last synchronized snapshot.
+            synced_state = self.store.get("synced_state")
+            try:
+                dirty = (not isinstance(synced_state, dict)
+                         or state_fingerprint(draft.get("state"), self.project_root)
+                         != state_fingerprint(synced_state, self.project_root))
+            except (BuildError, ValueError, TypeError):
+                dirty = True
+        stale = newest_local != data_commit or newest_remote != data_commit or dirty
         if not stale:
             self._promote_candidate(final_dir)
-        metadata = {"tag": release["tag_name"], "completed_at": run.get("completed_at"), "workflow_run_id": run_id, "stale": stale, "candidate": not stale, "manifest": {"statistics": manifest["statistics"], "category_status": manifest["category_status"], "deployment_allowed": manifest["deployment_allowed"], "deployment_blockers": manifest["deployment_blockers"]}}
+        metadata = {"tag": release["tag_name"], "completed_at": run.get("completed_at"), "workflow_created_at": run.get("created_at"), "workflow_run_id": run_id, "stale": stale, "candidate": not stale, "manifest": {"statistics": manifest["statistics"], "category_status": manifest["category_status"], "deployment_allowed": manifest["deployment_allowed"], "deployment_blockers": manifest["deployment_blockers"]}}
         metadata["origin"] = "定时更新" if payload.get("daily") else "手动生成"
         metadata["summary"] = None
         previous = self.store.releases(1)
@@ -824,7 +836,7 @@ class TaskRunner:
                         rules = blocker.get("rules")
                         if isinstance(rules, list):
                             safe_rules = []
-                            for rule in rules[:10]:
+                            for rule in rules[:200]:
                                 if not isinstance(rule, dict):
                                     continue
                                 safe_rule = {key: rule[key][:300] for key in ("category", "domain", "match_type", "source_id", "source_key", "source_file") if isinstance(rule.get(key), str)}

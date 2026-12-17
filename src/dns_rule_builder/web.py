@@ -33,6 +33,7 @@ from .lookup import lookup_domain, lookup_draft
 from .target_attestation import check_preparation_candidate
 from .github import GitHubClient, GitHubError
 from .store import Store
+from .update_status import update_status
 from .rules_state import normalize_legacy_tiktok_state
 from .deployment_policy import automatic_enabled, compare_releases
 
@@ -593,7 +594,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 except (ValueError, TypeError, AttributeError):
                     valid_request_id = False
                 review_bound = (
-                    isinstance(task, dict) and task.get("kind") == "build" and task.get("status") == "blocked"
+                    isinstance(task, dict) and task.get("kind") in {"build", "generate_prepare"} and task.get("status") == "blocked"
                     and isinstance(task_payload, dict) and isinstance(review, dict)
                     and isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0
                     and valid_request_id
@@ -898,6 +899,54 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 "phase": "save", "state": frozen_state, "expected_sha": draft.get("base_sha"),
                 "draft_sha256": hashlib.sha256(encoded).hexdigest(), "intent": "generate_and_apply",
             }, dedupe_key=dedupe_key, exclusive=True)
+            return JSONResponse({"task_id": task_id}, status_code=202)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409 if "正在运行" in str(exc) else 422)
+
+    @app.get("/api/updates/status")
+    async def get_update_status(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        switches = automation()
+        result = update_status(store.tasks(1000), switches, store.get("synced"))
+        result.update({"schedule": {"time": "04:17", "timezone": "Asia/Shanghai"},
+                       "enabled": bool(switches.get("build") and switches.get("publish")
+                                       and automatic_enabled(settings.target_config_file))})
+        return result
+
+    @app.post("/api/updates/run")
+    async def run_update(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            raw = await bounded_body(request, 4096)
+            if raw.strip() not in {b"", b"{}"}:
+                return JSONResponse({"error": "更新请求不接受版本参数"}, status_code=422)
+            draft = store.get("draft") or {}
+            synced = store.get("synced") or {}
+            synced_state = store.get("synced_state")
+            if stale(request, draft):
+                return conflict()
+            if not synced.get("commit") or not isinstance(synced_state, dict):
+                return JSONResponse({"error": "请先同步规则状态"}, status_code=409)
+            try:
+                fingerprint = state_fingerprint(synced_state, settings.project_root)
+                if state_fingerprint(draft.get("state"), settings.project_root) != fingerprint:
+                    return JSONResponse({"error": "请先保存或放弃未同步草稿"}, status_code=409)
+            except (BuildError, TypeError, ValueError):
+                return JSONResponse({"error": "无法确认草稿与同步状态一致"}, status_code=409)
+            blob_sha = draft.get("base_sha")
+            if not isinstance(blob_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", blob_sha):
+                return JSONResponse({"error": "同步草稿缺少有效版本摘要，请重新载入"}, status_code=409)
+            _enabled, target_ids, error = target_switch_state()
+            if error or not target_ids:
+                return JSONResponse({"error": error or "没有配置双目标"}, status_code=409)
+            task_id = store.create_task("generate_prepare", {
+                "phase": "building", "data_commit": synced["commit"], "intent": "generate_and_apply",
+                "draft_blob_sha": blob_sha, "draft_state_sha256": fingerprint,
+            }, exclusive=True)
             return JSONResponse({"task_id": task_id}, status_code=202)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409 if "正在运行" in str(exc) else 422)

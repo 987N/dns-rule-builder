@@ -36,10 +36,16 @@
         <form id="lookup-form" class="lookup-form"><label>域名<input id="lookup-domain" placeholder="例如 api.example.com" required autocomplete="off" spellcheck="false"></label><label class="lookup-check"><input type="checkbox" id="lookup-connections"> 查询实际连接</label><button class="primary" type="submit">查询</button></form>
         <div id="lookup-result" class="lookup-result" aria-live="polite" hidden></div>
       </section>
+      <section class="panel" id="updates-panel">
+        <div class="panel-head"><h2>规则更新</h2><span id="updates-status" class="tag neutral">读取中</span></div>
+        <p id="updates-description" class="muted" aria-live="polite">正在读取自动更新状态。</p>
+        <div id="updates-blockers"></div>
+        <div class="inline-actions"><button class="primary" id="updates-run">立即更新</button><button class="secondary" id="updates-sync" hidden>同步当前草稿</button><a class="text-link" href="#settings">自动更新设置</a></div>
+      </section>
       <section class="panel">
         <div class="panel-head"><div><h2>待发布修改</h2></div><a class="text-link" href="#rules/domains">管理规则</a></div>
         <div id="overview-changes" class="muted">正在读取草稿…</div>
-        <div class="inline-actions"><button class="primary" id="overview-publish" disabled>检查并发布</button><button class="secondary" id="overview-details">发布详情</button></div>
+
       </section>
       <section class="panel"><div class="panel-head"><h2>最近活动</h2><a class="text-link" href="#history">查看历史</a></div><div id="overview-activity"></div></section>
     </section>
@@ -174,7 +180,7 @@
         </form>
       </section>
     </section>
-    <section class="workspace-view" id="workspace-versions" data-workspace="history" hidden>
+    <section class="workspace-view" id="workspace-versions" data-workspace="settings" hidden>
       <section class="panel" id="candidate-panel">
         <div class="panel-head"><div><h2>规则版本</h2><span class="version-stamp"><code id="candidate-short">尚无</code><span id="candidate-time">等待首个校验版本</span></span></div><div class="inline-actions"><span class="action-reason" id="build-reason"></span><button class="primary" id="build-button" disabled>发起构建</button><button class="secondary compact" id="refresh">刷新状态</button></div></div>
         <div id="candidate-detail" class="candidate-detail empty-state">还没有下载过规则版本。</div>
@@ -195,7 +201,7 @@
         </details>
       </section>
       <section class="panel" id="deployment-panel">
-        <div class="panel-head"><div><p class="eyebrow">规则发布</p><h2>生成、检查与部署</h2></div><span class="tag warning" id="deployment-switch">读取状态…</span></div>
+        <div class="panel-head"><div><p class="eyebrow">版本管理</p><h2>部署与恢复详情</h2></div><span class="tag warning" id="deployment-switch">读取状态…</span></div>
         <p class="small muted" id="deployment-target-status">尚无目标状态读取记录。</p>
         <div class="deployment-grid">
           <div class="deployment-action"><h3>生成并检查</h3><p>保存当前草稿并构建检查；启用自动部署后，常规更新自动应用，大改动等待批准。</p><button class="primary wide" id="generate-prepare" disabled>生成并应用</button><small class="action-reason" id="generate-reason">等待草稿和目标状态。</small></div>
@@ -212,7 +218,7 @@
       </section>
     </section>
 
-    <section class="workspace-view" id="workspace-records" data-workspace="history" hidden>
+    <section class="workspace-view" id="workspace-records" data-workspace="settings" hidden>
       <section class="panel history-panel">
         <div class="panel-head"><div><h2>最近任务</h2></div><button class="secondary compact" id="download-history">下载审计记录</button></div>
         <div id="task-list" class="task-list"><p class="empty-state">暂时没有任务。</p></div>

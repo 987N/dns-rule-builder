@@ -42,6 +42,7 @@ class Store:
                 );
             """)
         self._backfill_release_names()
+        self._migrate_first_build_times()
 
     def _backup_before_migration(self):
         """Snapshot an existing pre-name database using SQLite's WAL-aware backup."""
@@ -64,7 +65,8 @@ class Store:
 
     @staticmethod
     def _version_time(metadata, created_at):
-        for source, value in (("workflow_completed_at", metadata.get("completed_at")), ("local_created_at", created_at)):
+        for source, value in (("workflow_created_at", metadata.get("workflow_created_at")),
+                              ("workflow_completed_at", metadata.get("completed_at")), ("local_created_at", created_at)):
             try:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is not None:
@@ -72,6 +74,55 @@ class Store:
             except (AttributeError, TypeError, ValueError):
                 pass
         return None, "unknown"
+
+    def _migrate_first_build_times(self):
+        """Repair names using the earliest successful build evidence once."""
+        with self._lock, self.connect() as db:
+            if db.execute("SELECT 1 FROM kv WHERE key='first_build_names_v1'").fetchone():
+                return
+            # Keep the original index and names available for recovery.
+            if db.execute("SELECT 1 FROM releases LIMIT 1").fetchone():
+                fd, name = tempfile.mkstemp(prefix=self.path.name + ".pre-first-build-", suffix=".sqlite", dir=self.path.parent)
+                os.close(fd)
+                backup = sqlite3.connect(name)
+                try:
+                    db.backup(backup)
+                finally:
+                    backup.close()
+            db.execute("BEGIN IMMEDIATE")
+            evidence = {}
+            for task in db.execute("SELECT message,updated_at FROM tasks WHERE kind IN ('build','generate_prepare') AND status='succeeded' ORDER BY updated_at"):
+                try:
+                    result = json.loads(task["message"])
+                    rid = result.get("release_id")
+                    moment = datetime.fromisoformat(task["updated_at"].replace("Z", "+00:00"))
+                    if isinstance(rid, str) and moment.tzinfo is not None:
+                        evidence.setdefault(rid, (moment, "first_successful_build"))
+                except (AttributeError, TypeError, ValueError):
+                    continue
+            changes = []
+            for row in db.execute("SELECT r.release_id,r.metadata,r.created_at,n.display_version,n.version_time FROM releases r LEFT JOIN release_names n USING(release_id)"):
+                metadata = json.loads(row["metadata"])
+                moment, source = self._version_time(metadata, row["created_at"])
+                observed = evidence.get(row["release_id"])
+                if not observed and not metadata.get("workflow_created_at"):
+                    continue
+                if observed and (source != "workflow_created_at" or moment is None or observed[0] < moment):
+                    moment, source = observed
+                if moment is None:
+                    continue
+                day = moment.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y.%m.%d")
+                if row["display_version"] and row["display_version"].startswith(day + "-"):
+                    db.execute("UPDATE release_names SET version_time=?,version_time_source=? WHERE release_id=?", (moment.isoformat(), source, row["release_id"]))
+                else:
+                    changes.append((moment, source, day, row["release_id"]))
+            for _, _, _, rid in changes:
+                db.execute("DELETE FROM release_names WHERE release_id=?", (rid,))
+            for moment, source, day, rid in sorted(changes):
+                names = db.execute("SELECT display_version FROM release_names WHERE display_version LIKE ?", (day + "-%",)).fetchall()
+                sequence = max((int(row[0].rsplit("-", 1)[1]) for row in names), default=0) + 1
+                db.execute("INSERT INTO release_names VALUES(?,?,?,?)", (rid, f"{day}-{sequence:02d}", moment.isoformat(), source))
+            db.execute("INSERT INTO kv VALUES('first_build_names_v1','true')")
 
     @staticmethod
     def _assign_name(db, release_id, metadata, created_at):
