@@ -139,5 +139,23 @@ approved_exclusions:
   source_file: data/anthropic
   raw_sha256: 56adeb6c6c906d44207dad9c72b85decd7461feab222b81921619c8a6e3c29cc
   build_task_id: 08346abb-b766-491b-b794-88a0cf130480
+- category: openai
+  domain: o207216.ingest.sentry.io
+  match_type: EXACT
+  reviewed_at: '2026-12-17T12:27:22.229868Z'
+  source_id: v2fly
+  source_key: openai
+  source_file: data/openai
+  raw_sha256: ab29c9d189ee87732f6d60658f7a150c9f887485214cfe0ea9ad6e99ce2993a4
+  build_task_id: 96cf6d7e-5599-5bbe-a5f2-a82b4a68b955
+- category: openai
+  domain: o207216.ingest.us.sentry.io
+  match_type: EXACT
+  reviewed_at: '2026-12-17T12:27:33.287121Z'
+  source_id: v2fly
+  source_key: openai
+  source_file: data/openai
+  raw_sha256: ea839e9191bc88237c91b00ffc4a643cc6268ea8e81ac8871fd8266363c477b5
+  build_task_id: 96cf6d7e-5599-5bbe-a5f2-a82b4a68b955
 shared_domain_reviews: []
 unsupported_dispositions: []
