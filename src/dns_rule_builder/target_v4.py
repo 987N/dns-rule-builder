@@ -559,6 +559,12 @@ class DeploymentCoordinator:
             raise TargetV4Error("primary target does not support managed strategy operations")
         return handler
 
+    def connections(self, domain: str) -> dict[str, Any]:
+        handler = self._mihomo_handler()
+        if not callable(getattr(handler, "connections", None)):
+            raise TargetV4Error("目标尚未支持连接查询")
+        return handler.connections(domain)
+
     def strategies(self) -> dict[str, Any]:
         return self._mihomo_handler().strategies()
 

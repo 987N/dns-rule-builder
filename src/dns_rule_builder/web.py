@@ -13,7 +13,6 @@ import time
 import uuid
 import urllib.parse
 import copy
-import hashlib
 from datetime import datetime, timezone
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -30,6 +29,8 @@ from starlette.middleware.sessions import SessionMiddleware
 from .controller import TaskRunner, _assert_category_runnable, state_fingerprint, validate_state
 from .catalog import service_metadata_for_api
 from .engine import BuildError, canonical_domain, explain, verify_manifest
+from .lookup import lookup_domain, lookup_draft
+from .target_attestation import check_preparation_candidate
 from .github import GitHubClient, GitHubError
 from .store import Store
 from .rules_state import normalize_legacy_tiktok_state
@@ -157,6 +158,8 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             if not limiter.allow((peer, "api"), 90, 60):
                 return JSONResponse({"error": "请求过于频繁，请稍后重试"}, status_code=429)
         response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
@@ -243,6 +246,37 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         except (BuildError, OSError, ValueError) as exc:
             return False, [], str(exc)
 
+    def automation():
+        return store.get("automation") or {"check": True, "build": True, "publish": True}
+
+    @app.put("/api/automation")
+    async def update_automation(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            options = json.loads(await bounded_body(request, 4096))
+            if (not isinstance(options, dict) or set(options) != {"check", "build", "publish"}
+                    or not all(type(value) is bool for value in options.values())):
+                raise ValueError("请分别设置自动检查、生成和发布开关")
+            if busy_task_summary():
+                return JSONResponse({"error": "任务进行中，请完成后再修改自动设置"}, status_code=409)
+            store.put("automation", options)
+            return {"automation": options, "automatic_deployment_enabled":
+                    options["publish"] and automatic_enabled(settings.target_config_file)}
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+
+    def draft_revision(draft):
+        return hashlib.sha256(json.dumps(draft, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def stale(request, draft):
+        revision = request.headers.get("If-Match")
+        return revision is not None and revision.strip('"') != draft_revision(draft)
+
+    def conflict():
+        return JSONResponse({"error": "草稿已在其他页面或任务中更新，请保留当前编辑并重新载入后核对"}, status_code=409)
+
     def deployment_summary() -> dict:
         enabled, target_ids, config_error = target_switch_state()
         candidate = settings.data_root / "candidate"
@@ -290,7 +324,9 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             "configured": config_error is None,
             "configuration_error": config_error,
             "deployment_enabled": enabled,
-            "automatic_deployment_enabled": automatic_enabled(settings.target_config_file),
+            "automatic_deployment_enabled": automation()["publish"] and automatic_enabled(settings.target_config_file),
+            "automatic_deployment_allowed": automatic_enabled(settings.target_config_file),
+            "version_names": store.version_names(),
             "target_ids": target_ids,
             "actual_status": store.get("target_actual_status"),
             "preparations": sorted(prepared_rows, key=lambda row: str(row.get("task_updated_at") or ""), reverse=True)[:20],
@@ -358,7 +394,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         path = settings.data_root / "releases" / release_id
         if path.is_symlink() or not path.is_dir():
             raise ValueError("规则版本目录缺失或不是本机管理目录")
-        record = next((row for row in store.releases(1000) if row.get("release_id") == release_id), None)
+        record = store.release_record(release_id)
         if record is None or Path(record["path"]).resolve() != path.resolve():
             raise ValueError("该版本不在本机已校验的规则索引中")
         manifest = verify_manifest(path)
@@ -381,18 +417,22 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 _normalized, compatibility_warnings = normalize_legacy_tiktok_state(raw_state)
                 state = validate_state(raw_state, settings.project_root)
                 draft = {"state": state, "base_sha": sha, "dirty": False, "compatibility_warnings": compatibility_warnings}
-                store.put("draft", draft)
+                if not store.replace_draft(None, draft):
+                    return conflict()
+                store.put("synced_state", state)
                 store.put("synced", {"commit": commit})
             except (GitHubError, OSError, ValueError, BuildError, RuntimeError, yaml.YAMLError) as exc:
                 return JSONResponse({"error": f"无法读取 GitHub 规则：{exc}", "unsynced": True}, status_code=503)
         try:
             original_state = copy.deepcopy(draft.get("state"))
-            normalized_state, state_warnings = normalize_legacy_tiktok_state(draft.get("state"))
+            normalized_state, state_warnings = normalize_legacy_tiktok_state(copy.deepcopy(draft.get("state")))
             normalized_state = validate_state(normalized_state, settings.project_root)
             compatibility_warnings = list(dict.fromkeys([*(draft.get("compatibility_warnings") or []), *state_warnings]))
             if normalized_state != original_state or compatibility_warnings != draft.get("compatibility_warnings", []):
+                prior = draft
                 draft = {**draft, "state": normalized_state, "compatibility_warnings": compatibility_warnings}
-                store.put("draft", draft)
+                if not store.replace_draft(prior, draft):
+                    return conflict()
         except (GitHubError, OSError, ValueError, BuildError, RuntimeError, yaml.YAMLError) as exc:
             return JSONResponse({"error": f"无法读取本机规则草稿：{exc}", "unsynced": True}, status_code=503)
         categories = yaml.safe_load((settings.project_root / "config/categories.yaml").read_text(encoding="utf-8"))["categories"]
@@ -406,7 +446,11 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             latest_build = {key: latest_build.get(key) for key in ("id", "status", "message", "updated_at", "payload")}
             run_id = latest_build.get("payload", {}).get("run_id")
             latest_build["workflow_url"] = f"https://github.com/{settings.github_owner}/{settings.github_repository}/actions/runs/{run_id}" if isinstance(run_id, int) else None
-        return {"state": normalized_state, "dirty": draft.get("dirty", False), "base_sha": draft.get("base_sha"), "synced_commit": synced_commit, "remote_status": store.get("remote_status"), "categories": categories, "policies": sorted(policies), "service_catalog": service_metadata_for_api(settings.project_root), "compatibility_warnings": compatibility_warnings, "tasks": tasks[:20], "latest_build": latest_build, "releases": store.releases(10), "candidate_release_id": candidate_release_id, "deployment": deployment_summary(), "csrf": request.session["csrf"]}
+        source_file = settings.project_root / "config/sources.yaml"
+        sources = sorted(yaml.safe_load(source_file.read_text(encoding="utf-8"))["sources"])
+        return {"sources": sources, "draft_revision": draft_revision(draft), "automation": automation(), "release_history": store.release_history(),
+                "version_names": store.version_names(), "synced_state": store.get("synced_state") if draft.get("dirty") else normalized_state,
+                "state": normalized_state, "dirty": draft.get("dirty", False), "base_sha": draft.get("base_sha"), "synced_commit": synced_commit, "remote_status": store.get("remote_status"), "categories": categories, "policies": sorted(policies), "service_catalog": service_metadata_for_api(settings.project_root), "compatibility_warnings": compatibility_warnings, "tasks": tasks[:20], "latest_build": latest_build, "releases": store.releases(10), "candidate_release_id": candidate_release_id, "deployment": deployment_summary(), "csrf": request.session["csrf"]}
 
     @app.put("/api/draft")
     async def update_draft(request: Request):
@@ -422,10 +466,15 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             encoded = yaml.safe_dump(state, allow_unicode=True, sort_keys=False).encode()
             if len(encoded) > 2 * 1024 * 1024:
                 return JSONResponse({"error": "规则状态超过 2 MiB"}, status_code=413)
-            prior = store.get("draft", {})
+            prior = store.get("draft")
             _state, compatibility_warnings = normalize_legacy_tiktok_state(payload.get("state"))
-            store.put("draft", {"state": state, "base_sha": prior.get("base_sha"), "dirty": True, "compatibility_warnings": compatibility_warnings})
-            return {"ok": True, "synced": False, "message": "草稿仅保存在本机，尚未同步 GitHub"}
+            baseline = (prior or {}).get("state") if prior and not prior.get("dirty") else store.get("synced_state")
+            updated = {"state": state, "base_sha": (prior or {}).get("base_sha"), "dirty": state != baseline,
+                       "compatibility_warnings": compatibility_warnings}
+            if stale(request, prior) or not store.replace_draft(prior, updated):
+                return conflict()
+            return {"draft_revision": draft_revision(updated), "dirty": updated["dirty"], "ok": True,
+                    "synced": not updated["dirty"], "message": "草稿已保存" if updated["dirty"] else "已与同步版本一致"}
         except (ValueError, BuildError, yaml.YAMLError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
 
@@ -495,8 +544,10 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 overrides[change["category_id"]] = existing
             state["categories"] = overrides
             state = validate_state(state, settings.project_root)
-            store.put("draft", {"state": state, "base_sha": draft.get("base_sha"), "dirty": True})
-            return {"ok": True, "synced": False, "plan": plan, "state": state}
+            updated = {"state": state, "base_sha": draft.get("base_sha"), "dirty": True}
+            if stale(request, draft) or not store.replace_draft(draft, updated):
+                return conflict()
+            return {"draft_revision": draft_revision(updated), "ok": True, "synced": False, "plan": plan, "state": state}
         except (ValueError, BuildError, yaml.YAMLError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
 
@@ -589,7 +640,9 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             exclusions.append(item)
             state["approved_exclusions"] = exclusions
             validate_state(state, settings.project_root)
-            store.put("draft", {"state": state, "base_sha": draft.get("base_sha"), "dirty": True})
+            updated = {"state": state, "base_sha": draft.get("base_sha"), "dirty": True}
+            if stale(request, draft) or not store.replace_draft(draft, updated):
+                return conflict()
             return {"ok": True, "synced": False, "exclusion": item}
         except (ValueError, BuildError, yaml.YAMLError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
@@ -603,6 +656,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             await bounded_body(request, 4096)
             if store.has_running_task() or store.next_queued_task():
                 return JSONResponse({"error": "已有保存、生成或目标任务正在运行，完成后再重新载入"}, status_code=409)
+            prior = store.get("draft")
             client = github()
             commit = await run_in_threadpool(client.get_branch_head, "rules-data")
             content, sha = await run_in_threadpool(client.get_contents, "rules-data/state.yaml", commit)
@@ -610,7 +664,9 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             _normalized, compatibility_warnings = normalize_legacy_tiktok_state(raw_state)
             state = validate_state(raw_state, settings.project_root)
             draft = {"state": state, "base_sha": sha, "dirty": False, "compatibility_warnings": compatibility_warnings}
-            store.put("draft", draft)
+            if stale(request, prior) or not store.replace_draft(prior, draft):
+                return conflict()
+            store.put("synced_state", state)
             store.put("synced", {"commit": commit})
             return {"state": state, "synced_commit": commit, "discarded_local_draft": True}
         except (GitHubError, OSError, ValueError, BuildError, RuntimeError, yaml.YAMLError) as exc:
@@ -626,6 +682,8 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         except ValueError:
             return JSONResponse({"error": "请求内容超过 4 KiB 限制"}, status_code=413)
         draft = store.get("draft") or {}
+        if stale(request, draft):
+            return conflict()
         if not draft.get("dirty"):
             return JSONResponse({"error": "没有待同步的规则修改"}, status_code=409)
         try:
@@ -651,6 +709,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         draft = store.get("draft") or {}
         existing = {(item.get("domain"), item.get("match_type")) for item in (draft.get("state") or {}).get("rules", []) if isinstance(item, dict)}
         categories = yaml.safe_load((settings.project_root / "config/categories.yaml").read_text(encoding="utf-8"))["categories"]
+        policies = yaml.safe_load((settings.project_root / "config/policies.yaml").read_text(encoding="utf-8"))["policies"]
         result, errors, seen = [], [], set(existing)
         for index, line in enumerate(lines, 1):
             if not line.strip():
@@ -661,11 +720,15 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
                 rule = {"domain": fields[0], "match_type": "EXACT", "category": "foreign_general"}
             elif len(fields) == 2 and fields[0] in {"DOMAIN", "DOMAIN-SUFFIX"}:
                 rule = {"domain": fields[1], "match_type": "EXACT" if fields[0] == "DOMAIN" else "SUFFIX", "category": "foreign_general"}
-            elif len(fields) == 3 and fields[1] in {"EXACT", "SUFFIX"} and fields[2] in categories:
+            elif len(fields) in (3, 4) and fields[1] in {"EXACT", "SUFFIX"} and fields[2] in categories:
                 rule = {"domain": fields[0], "match_type": fields[1], "category": fields[2]}
             try:
                 if not rule or rule["category"] not in categories:
                     raise ValueError("格式无效或类别不存在")
+                if len(fields) == 4:
+                    if fields[3] not in policies:
+                        raise ValueError("未知的分流策略")
+                    rule["policy_group"] = fields[3]
                 category_override = ((draft.get("state") or {}).get("categories") or {}).get(rule["category"], {})
                 category_enabled = category_override.get("enabled", categories[rule["category"]].get("enabled", True))
                 if not category_enabled:
@@ -821,6 +884,8 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             if raw.strip() not in {b"", b"{}"}:
                 return JSONResponse({"error": "生成请求不接受候选版本参数；任务固定使用当前草稿"}, status_code=422)
             draft = store.get("draft") or {}
+            if stale(request, draft):
+                return conflict()
             if not isinstance(draft.get("state"), dict):
                 return JSONResponse({"error": "请先从 GitHub 载入规则状态"}, status_code=409)
             _enabled, target_ids, config_error = target_switch_state()
@@ -939,6 +1004,164 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         if denied:
             return denied
         return {"tasks": store.tasks(1000), "releases": store.releases(1000), "synced": store.get("synced"), "draft_dirty": bool((store.get("draft") or {}).get("dirty"))}
+
+    @app.post("/api/deployment/refresh")
+    async def refresh_targets(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            if busy_task_summary():
+                return JSONResponse({"error": "任务进行中，请稍后刷新"}, status_code=409)
+            await run_in_threadpool(runner._record_target_status, configured_deployment())
+            return deployment_summary()
+        except (BuildError, OSError, ValueError, RuntimeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+
+    def resolve_rules(host):
+        observed = store.get("target_actual_status") or {}
+        targets = observed.get("targets") or {}
+        target_ids = target_switch_state()[1] or list(targets)
+        results, verified = {}, {}
+        for name in target_ids:
+            rid = targets.get(name)
+            try:
+                if rid not in verified:
+                    verified[rid] = verified_local_release(rid)[1]
+                manifest = verified[rid]
+                rules = manifest["identity_inputs"]["normalized_rules"]
+                results[name] = {"release_id": rid, **lookup_domain(host, rules, manifest.get("provider_map"))}
+            except (ValueError, BuildError, OSError, KeyError, TypeError):
+                results[name] = {"release_id": rid, "matches": [], "error": "缺少可校验的运行版本"}
+        baseline = next(iter(verified.values())) if len(verified) == 1 and all("error" not in r for r in results.values()) else None
+        draft = (store.get("draft") or {}).get("state")
+        preview = lookup_draft(host, draft, baseline, settings.project_root) if draft else {
+            "matches": [], "reliable": False, "reasons": ["尚未载入草稿"]}
+        for result in [*results.values(), preview]:
+            for row in result["matches"]:
+                row["policy"] = row.get("policy_group")
+        return {"domain": host, "observed_at": observed.get("observed_at"), "targets": results,
+                "draft": preview, "connections": [], "connection_error": None}
+
+    @app.post("/api/lookup")
+    async def query_private_domain(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            payload = json.loads(await bounded_body(request, 4096))
+            if (not isinstance(payload, dict) or not isinstance(payload.get("domain"), str)
+                    or not isinstance(payload.get("connections", False), bool)):
+                raise ValueError
+        except ValueError:
+            return JSONResponse({"error": "域名查询参数无效"}, status_code=422)
+        return await lookup(request, payload["domain"], payload.get("connections", False))
+
+    @app.get("/api/lookup")
+    async def lookup(request: Request, domain: str, connections: bool = False):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            host = canonical_domain(domain)
+        except ValueError:
+            return JSONResponse({"error": "请输入单个完整域名，不含协议、端口或路径"}, status_code=422)
+        result = await run_in_threadpool(resolve_rules, host)
+        if connections:
+            try:
+                if busy_task_summary():
+                    raise BuildError("目标正在执行任务")
+                response = await run_in_threadpool(configured_deployment().connections, host)
+                if response.get("ok") is not True or not isinstance(response.get("connections"), list):
+                    raise BuildError("无效的连接快照")
+                result["connections"] = response["connections"]
+                result["connections_observed_at"] = datetime.now(timezone.utc).isoformat()
+            except (AttributeError, BuildError, OSError, RuntimeError, ValueError):
+                result["connection_error"] = "当前无法读取主服务器的实时连接，请检查目标版本与任务状态"
+        return result
+
+    @app.get("/api/releases/domains")
+    async def service_domains(request: Request, release_id: str, category: str):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            _, manifest = await run_in_threadpool(verified_local_release, release_id)
+            rows = manifest.get("identity_inputs", {}).get("normalized_rules")
+            if not isinstance(rows, list):
+                raise ValueError("该历史版本缺少域名明细")
+            fields = ("domain", "match_type", "custom", "policy_group", "source", "source_file")
+            return {"release_id": release_id, "category": category,
+                    "rules": [{key: row.get(key) for key in fields} for row in rows if row["category"] == category]}
+        except (ValueError, BuildError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.get("/api/releases/compare")
+    async def compare_versions(request: Request, left: str, right: str):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        from .history import compare_history
+        def compare():
+            return compare_history(verified_local_release(left)[1], verified_local_release(right)[1])
+        try:
+            return await run_in_threadpool(compare)
+        except (ValueError, BuildError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.post("/api/releases/draft")
+    async def import_history_draft(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        from .history_draft import load_history_draft
+        try:
+            payload = json.loads(await bounded_body(request, 4096))
+            if not isinstance(payload, dict) or set(payload) != {"release_id"}:
+                raise ValueError("请选择历史版本")
+            prior = store.get("draft")
+            if not prior or not request.headers.get("If-Match") or stale(request, prior):
+                return conflict()
+            manifest = verified_local_release(payload["release_id"])[1]
+            historical = await run_in_threadpool(load_history_draft, manifest, settings.project_root, github())
+            updated = {"state": historical["state"], "base_sha": prior.get("base_sha"), "dirty": True}
+            if busy_task_summary() or not store.replace_draft(prior, updated):
+                return conflict()
+            return {"draft_revision": draft_revision(updated), "dirty": True}
+        except (ValueError, BuildError, GitHubError, OSError, RuntimeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.post("/api/releases/restore")
+    async def restore_version(request: Request):
+        denied = await api_guard(request)
+        if denied:
+            return denied
+        try:
+            payload = json.loads(await bounded_body(request, 4096))
+            if not isinstance(payload, dict) or set(payload) != {"release_id", "baseline_release_id"}:
+                raise ValueError("请指定需要恢复的版本和当前版本")
+            rid, baseline = payload["release_id"], payload["baseline_release_id"]
+            if rid == baseline:
+                raise ValueError("所选版本已在运行")
+            check_preparation_candidate(verified_local_release(rid)[1])
+            verified_local_release(baseline)
+            enabled, targets, error = target_switch_state()
+            if error or not enabled or len(targets) != 2 or busy_task_summary():
+                return JSONResponse({"error": error or "请确认维护开关、双目标配置及任务状态"}, status_code=409)
+            coordinator = configured_deployment()
+            await run_in_threadpool(runner._record_target_status, coordinator)
+            actual = (store.get("target_actual_status") or {}).get("targets", {})
+            if any(actual.get(name) != baseline for name in targets):
+                return JSONResponse({"error": "主备版本与比较基准不一致，请刷新后重新比较"}, status_code=409)
+            # Only stage and validate. Activation still requires explicit, release-bound approval.
+            task_id = store.create_task("prepare_deploy", {
+                "release_id": rid, "request_id": str(uuid.uuid4()), "intent": "reprepare_same_release",
+                "restore_baseline": {name: baseline for name in targets},
+            }, dedupe_key=f"restore:{baseline}:{rid}", exclusive=True)
+            return JSONResponse({"task_id": task_id, "request_id": store.task(task_id)["payload"]["request_id"],
+                                 "release_id": rid}, status_code=202)
+        except (ValueError, BuildError, OSError, RuntimeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
 
     @app.get("/api/explain")
     async def explain_domain(request: Request, domain: str):

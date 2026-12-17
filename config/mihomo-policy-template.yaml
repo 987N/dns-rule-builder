@@ -4,16 +4,78 @@ proxy_group_placeholder: __USER_SELECT_PROXY_NODE__
 regional_groups:
 - 香港节点
 - 美国节点
+- 日本节点
+- 新加坡节点
+- 台湾节点
+- 韩国节点
+- 英国节点
+- 法国节点
+- 德国节点
 group_members:
   Proxy:
   - 香港节点
   - 美国节点
+  - 日本节点
+  - 新加坡节点
+  - 台湾节点
+  - 韩国节点
+  - 英国节点
+  - 法国节点
+  - 德国节点
   - REJECT
   香港节点:
   - __USER_SELECT_PROXY_NODE__
   - REJECT
   美国节点:
   - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  日本节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  新加坡节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  台湾节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  韩国节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  英国节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  法国节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  德国节点:
+  - __USER_SELECT_PROXY_NODE__
+  - REJECT
+  RouteJP:
+  - 日本节点
+  - REJECT
+  RouteHK:
+  - 香港节点
+  - REJECT
+  RouteSG:
+  - 新加坡节点
+  - REJECT
+  RouteUS:
+  - 美国节点
+  - REJECT
+  RouteTW:
+  - 台湾节点
+  - REJECT
+  RouteKR:
+  - 韩国节点
+  - REJECT
+  RouteGB:
+  - 英国节点
+  - REJECT
+  RouteFR:
+  - 法国节点
+  - REJECT
+  RouteDE:
+  - 德国节点
   - REJECT
   AI:
   - Proxy

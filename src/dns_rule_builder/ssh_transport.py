@@ -58,7 +58,7 @@ class SSHTransport:
         self.executable = executable
 
     def _call(self, operation: str, request_id: str, release_id: str, message: dict[str, Any], payload: bytes = b"") -> dict[str, Any]:
-        if operation not in {"stage", "validate", "activate", "rollback", "status", "recovery-status", "strategies", "strategy-select", "strategy-preview", "strategy-apply"}:
+        if operation not in {"stage", "validate", "activate", "rollback", "status", "recovery-status", "connections", "strategies", "strategy-select", "strategy-preview", "strategy-apply"}:
             raise TargetV4Error("unsupported target operation")
         try:
             if str(uuid.UUID(request_id)) != request_id:
@@ -96,6 +96,13 @@ class SSHTransport:
         return response
 
     def stage(self, request_id: str, envelope: dict[str, Any], source_dir: Path) -> None:
+        regional = {name for name in (envelope.get("provider_policy_map") or {}).values()
+                    if isinstance(name, str) and re.fullmatch(r"Route[A-Z]{2}", name)}
+        if regional and "mihomo" in self.spec.services:
+            status = self._call("status", str(uuid.uuid4()), "none",
+                                {"target_id": self.spec.target_id, "include_capabilities": True})
+            if not regional.issubset(status.get("fixed_routes") or {}):
+                raise TargetV4Error("主目标尚未支持固定区域路由，请先更新目标程序")
         payload = bundle_bytes(source_dir, envelope)
         self._call("stage", request_id, envelope["release_id"], {"target_id": self.spec.target_id, "envelope": envelope}, payload)
 
@@ -124,6 +131,11 @@ class SSHTransport:
             raise TargetV4Error("invalid recovery previous release ID")
         return self._call("recovery-status", request_id, release_id, {
             "target_id": self.spec.target_id, "previous_release_id": previous_release_id,
+        })
+
+    def connections(self, domain: str) -> dict[str, Any]:
+        return self._call("connections", str(uuid.uuid4()), "none", {
+            "target_id": self.spec.target_id, "domain": domain,
         })
 
     def strategies(self) -> dict[str, Any]:

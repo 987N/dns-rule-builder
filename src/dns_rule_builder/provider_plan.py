@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import hashlib
 from typing import Any
 
 from .engine import BuildError
@@ -85,6 +86,9 @@ def compile_provider_plan(normalized_rules: list[dict[str, Any]], categories: di
             if left_custom_exact != right_custom_exact:
                 before, after = (left_node, right_node) if left_custom_exact else (right_node, left_node)
                 reason = "custom EXACT provider precedes regular providers"
+            elif bool(left["custom"]) != bool(right["custom"]):
+                before, after = (left_node, right_node) if left["custom"] else (right_node, left_node)
+                reason = "custom rule precedes upstream rule"
             elif _strictly_narrower(left, right) or _strictly_narrower(right, left):
                 before, after = (left_node, right_node) if _strictly_narrower(left, right) else (right_node, left_node)
                 reason = "more-specific rule precedes broader rule"
@@ -129,7 +133,8 @@ def compile_provider_plan(normalized_rules: list[dict[str, Any]], categories: di
         rule = node["rules"][0]
         if rule["custom"] and rule["match_type"] == "EXACT":
             category = rule["category"]
-            group = custom_groups.setdefault(category, {"category": category, "policy_group": rule["policy_group"], "member_indices": []})
+            key = (category, rule["policy_group"])
+            group = custom_groups.setdefault(key, {"category": category, "policy_group": rule["policy_group"], "member_indices": []})
             group["member_indices"].extend(node["indices"])
         else:
             regular_nodes.append(node)
@@ -147,9 +152,13 @@ def compile_provider_plan(normalized_rules: list[dict[str, Any]], categories: di
         run_count[run["category"]] = run_count.get(run["category"], 0) + 1
     run_number: dict[str, int] = {}
     providers: list[dict[str, Any]] = []
-    for category, group in custom_groups.items():
+    for (category, policy), group in custom_groups.items():
         cfg = categories[category]
-        providers.append({"name": f"CustomExact-{cfg['provider_name']}", "kind": "custom-exact", "policy_group": group["policy_group"], "categories": [category], "member_indices": sorted(group["member_indices"])})
+        name = f"CustomExact-{cfg['provider_name']}"
+        if policy != cfg.get("policy_group", policy):
+            suffix = hashlib.sha256(policy.encode()).hexdigest()[:10]
+            name = f"{name[:53]}-{suffix}"
+        providers.append({"name": name, "kind": "custom-exact", "policy_group": policy, "categories": [category], "member_indices": sorted(group["member_indices"])})
     for run in runs:
         category = run["category"]
         cfg = categories[category]

@@ -26,7 +26,7 @@ from .catalog import load_service_catalog
 from .rules_state import normalize_legacy_tiktok_state
 from .source_approvals import ApprovalError, validate_rules_data_dispositions
 from .store import Store
-from .deployment_policy import POLICY_VERSION, observe_and_compare
+from .deployment_policy import POLICY_VERSION, observe_and_compare, compare_releases
 from .target_attestation import sha256_json
 
 
@@ -143,8 +143,10 @@ def validate_state(state: object, project_root: Path) -> dict:
             raise BuildError("共享域名审核必须明确填写审核人、日期和理由")
         seen_shared.add(review["id"])
     for item in state["rules"]:
-        if not isinstance(item, dict) or set(item) - {"domain", "match_type", "category", "enabled", "note"} or not {"domain", "match_type", "category"}.issubset(item):
-            raise BuildError("自定义规则必须包含 domain、match_type、category；可选 enabled、note")
+        if not isinstance(item, dict) or set(item) - {"domain", "match_type", "category", "enabled", "note", "policy_group"} or not {"domain", "match_type", "category"}.issubset(item):
+            raise BuildError("自定义规则必须包含 domain、match_type、category，可选 enabled、note、policy_group")
+        if "policy_group" in item and (not isinstance(item["policy_group"], str) or item["policy_group"] not in policies):
+            raise BuildError("自定义规则指定了未知策略组")
         legacy_disabled_tiktok = item.get("category") == "tiktok" and item.get("enabled") is False
         if not isinstance(item["match_type"], str) or item["match_type"] not in {"EXACT", "SUFFIX"} or not isinstance(item["category"], str) or (item["category"] not in categories and not legacy_disabled_tiktok) or not isinstance(item["domain"], str):
             raise BuildError("自定义规则的匹配类型、类别或域名无效")
@@ -243,6 +245,8 @@ class TaskRunner:
                 thread.join(timeout=10)
 
     def _maybe_start_remote_check(self):
+        if not self._automation_option("check"):
+            return
         if time.monotonic() < self._next_remote_check:
             return
         if self._remote_thread and self._remote_thread.is_alive():
@@ -284,6 +288,8 @@ class TaskRunner:
                 self._stop.wait(1)
 
     def _schedule_daily(self):
+        if not self._automation_option("build"):
+            return
         now = datetime.now(ZoneInfo("Asia/Shanghai"))
         scheduled = now.replace(hour=4, minute=17, second=0, microsecond=0)
         if now < scheduled:
@@ -392,7 +398,23 @@ class TaskRunner:
             raise BuildError("部署任务 request UUID 无效") from exc
         coordinator = self.deployment_factory()
         if kind == "prepare_deploy":
+            restore = self.store.get(f"restore-baseline:{request_id}")
+            supplied = payload.get("restore_baseline")
+            if supplied is not None:
+                if not isinstance(supplied, dict) or set(supplied) != set(coordinator.handlers) or not all(
+                    isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in supplied.values()
+                ):
+                    raise BuildError("历史恢复基准无效")
+                expected = {"release_id": release_id, "targets": supplied}
+                if restore is not None and restore != expected:
+                    raise BuildError("历史恢复请求已绑定其他基准")
+                restore = expected
+                self.store.put(f"restore-baseline:{request_id}", restore)
+            if restore is not None:
+                self._check_restore_baseline(coordinator, release_id, restore)
             state = coordinator.prepare(release_id, request_id)
+            if restore is not None:
+                self._check_restore_baseline(coordinator, release_id, restore)
             self._record_target_status(coordinator)
             return {"request_id": request_id, "release_id": release_id, "phase": state["phase"], "expires_at": (self.store.get(f"target-attestation:{release_id}") or {}).get("expires_at")}
         if kind == "manual_deploy":
@@ -404,6 +426,13 @@ class TaskRunner:
             recovery_rollback = (existing_deployment.get("phase") == "rolling_back"
                                 or bool(existing_deployment.get("completed_activation"))
                                 or isinstance(intent, dict) and intent.get("operation") == "activate")
+            restore = self.store.get(f"restore-baseline:{request_id}")
+            if restore is not None and not recovery_rollback and existing_deployment.get("phase") != "succeeded":
+                self._check_restore_baseline(coordinator, release_id, restore)
+                attestation = self.store.get(f"target-attestation:{release_id}") or {}
+                previous = {key: row.get("previous_release_id") for key, row in (attestation.get("targets") or {}).items()}
+                if attestation.get("request_id") != request_id or previous != restore["targets"]:
+                    raise BuildError("历史恢复准备记录与确认基准不匹配，请重新预览")
             if authorization is not None and not recovery_rollback:
                 if not isinstance(authorization, dict) or authorization.get("release_id") != release_id or authorization.get("request_id") != request_id:
                     raise BuildError("人工授权与部署版本或准备请求不匹配")
@@ -427,6 +456,17 @@ class TaskRunner:
         if kind == "rollback" and state.get("phase") != "failed_rolled_back":
             raise BuildError(f"回退未能确认完成：{state.get('phase', 'unknown')}；需要人工检查")
         return {"request_id": request_id, "deployment_request_id": state.get("request_id"), "release_id": release_id, "phase": state.get("phase"), "targets": {target_id: self._safe_target_current(coordinator, target_id) for target_id in coordinator.handlers}}
+
+    @staticmethod
+    def _check_restore_baseline(coordinator, release_id, restore):
+        if not isinstance(restore, dict) or restore.get("release_id") != release_id:
+            raise BuildError("历史恢复版本与基准记录不匹配")
+        try:
+            observed = {key: handler.current_release() for key, handler in coordinator.handlers.items()}
+        except Exception as exc:
+            raise BuildError("无法确认历史恢复的服务器基准，请重新预览") from exc
+        if observed != restore.get("targets"):
+            raise BuildError("服务器运行版本已变化，请重新预览历史恢复")
 
     def _run_strategy_task(self, kind: str, payload: dict) -> dict:
         if self.deployment_factory is None:
@@ -498,7 +538,7 @@ class TaskRunner:
         if state.get("phase") in {"succeeded", "rolling_back", "failed_rolled_back", "rollback_failed", "manual_intervention"} or started:
             if not authorization:
                 raise BuildError("自动部署恢复缺少持久化授权，请人工检查")
-            if not self.automatic_enabled():
+            if not self.automatic_enabled() or not self._automation_option("publish"):
                 coordinator.deployment_enabled = False
             deployed = coordinator.run(release_id, request_id)
             return self._automatic_result(coordinator, payload, deployed)
@@ -522,7 +562,7 @@ class TaskRunner:
             raise BuildError("维护禁用，没有激活目标；重新启用后请重新评估")
         attestation = self.store.get(f"target-attestation:{release_id}") or {}
         result = {"release_id": release_id, "request_id": request_id, "phase": "approval_required", "expires_at": attestation.get("expires_at"), "deployment_decision": decision}
-        if decision["decision"] == "approval_required" or not self.automatic_enabled():
+        if decision["decision"] == "approval_required" or not self.automatic_enabled() or not self._automation_option("publish"):
             if decision["decision"] == "auto_allowed":
                 result["reason"] = "自动部署尚未启用；可人工批准此版本"
             return result
@@ -538,16 +578,20 @@ class TaskRunner:
             payload = {**self.store.task(task_id)["payload"], "automatic_authorization": authorization}
             self.store.update_task_payload(task_id, payload)
         final_decision, final_actual = observe_and_compare(coordinator, self.data_root, manifest)
-        if (not self.automatic_enabled() or final_actual != actual or final_decision != decision
+        if (not self.automatic_enabled() or not self._automation_option("publish") or final_actual != actual or final_decision != decision
                 or any(row.get("previous_release_id") != decision["baseline_release_id"] for row in attestation.get("targets", {}).values())):
             raise BuildError("激活前维护开关、实际基准或判定已变化，请重新评估")
         # The factory re-reads the maintenance switch. run() checks attestation
         # expiry, target evidence and versions, and rolls back on activation errors.
         coordinator = self.deployment_factory()
-        if not self.automatic_enabled():
+        if not self.automatic_enabled() or not self._automation_option("publish"):
             raise BuildError("自动部署已关闭，没有激活目标")
         deployed = coordinator.run(release_id, request_id)
         return self._automatic_result(coordinator, payload, deployed)
+
+    def _automation_option(self, name: str) -> bool:
+        settings = self.store.get("automation", {})
+        return isinstance(settings, dict) and settings.get(name, True) is True
 
     def _automatic_result(self, coordinator, payload: dict, deployed: dict) -> dict:
         self._record_target_status(coordinator)
@@ -600,18 +644,24 @@ class TaskRunner:
                 time.sleep(delay)
         if not commit:
             raise GitHubError(0, "GitHub 状态保存未确认")
-        remote = self.store.get("draft", {})
-        try:
-            remote_state = validate_state(remote.get("state"), self.project_root)
-        except BuildError:
-            remote_state = None
-        if remote_state == state:
-            remote.update({"state": state, "base_sha": blob_sha, "dirty": False})
+        for _attempt in range(8):
+            prior = self.store.get("draft")
+            remote = copy.deepcopy(prior or {})
+            try:
+                remote_state = validate_state(remote.get("state"), self.project_root)
+            except BuildError:
+                remote_state = None
+            if remote_state == state:
+                remote.update({"state": state, "base_sha": blob_sha, "dirty": False})
+            else:
+                # Preserve edits made while the frozen save task was running.
+                remote.update({"base_sha": blob_sha, "dirty": True})
+            if self.store.replace_draft(prior, remote):
+                break
         else:
-            # A newer local edit arrived while this immutable save task was running.
-            remote.update({"base_sha": blob_sha, "dirty": True})
-        self.store.put("draft", remote)
+            raise BuildError("远端已保存，本机草稿持续变化，请刷新后检查同步状态")
         synced = {"commit": commit, "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+        self.store.put("synced_state", state)
         self.store.put("synced", synced)
         return {"commit": commit, "synced": True}
 
@@ -707,6 +757,23 @@ class TaskRunner:
         if not stale:
             self._promote_candidate(final_dir)
         metadata = {"tag": release["tag_name"], "completed_at": run.get("completed_at"), "workflow_run_id": run_id, "stale": stale, "candidate": not stale, "manifest": {"statistics": manifest["statistics"], "category_status": manifest["category_status"], "deployment_allowed": manifest["deployment_allowed"], "deployment_blockers": manifest["deployment_blockers"]}}
+        metadata["origin"] = "定时更新" if payload.get("daily") else "手动生成"
+        metadata["summary"] = None
+        previous = self.store.releases(1)
+        if previous and previous[0]["release_id"] != manifest["release_id"]:
+            prior_id = previous[0]["release_id"]
+            path = self.data_root / "releases" / prior_id
+            if re.fullmatch(r"[0-9a-f]{64}", prior_id) and not path.is_symlink():
+                try:
+                    prior = verify_manifest(path)
+                    diff = compare_releases(prior, manifest)
+                    if prior["release_id"] == prior_id and diff["comparison_available"]:
+                        metadata["summary"] = {key: diff[key] for key in (
+                            "baseline_release_id", "added_count", "removed_count", "strategy_change_count",
+                            "category_strategy_change_count")}
+                except (OSError, BuildError, ValueError):
+                    # A missing historical artifact cannot invalidate a verified new release.
+                    pass
         self.store.add_release(manifest["release_id"], data_commit, expected_code, final_dir, metadata)
         return {"release_id": manifest["release_id"], "data_commit": data_commit, "code_commit": expected_code, "candidate": str(final_dir) if not stale else None, "stale": stale, "workflow_completed_at": run.get("completed_at")}
 

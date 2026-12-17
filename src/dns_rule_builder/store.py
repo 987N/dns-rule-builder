@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 def utc_now() -> str:
@@ -20,6 +23,7 @@ class Store:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._backup_before_migration()
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS tasks (
@@ -32,7 +36,68 @@ class Store:
                     release_id TEXT PRIMARY KEY, data_commit TEXT NOT NULL, code_commit TEXT NOT NULL,
                     path TEXT NOT NULL, created_at TEXT NOT NULL, metadata TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS release_names (
+                    release_id TEXT PRIMARY KEY, display_version TEXT NOT NULL UNIQUE,
+                    version_time TEXT NOT NULL, version_time_source TEXT NOT NULL
+                );
             """)
+        self._backfill_release_names()
+
+    def _backup_before_migration(self):
+        """Snapshot an existing pre-name database using SQLite's WAL-aware backup."""
+        if not self.path.is_file() or not self.path.stat().st_size:
+            return
+        source = sqlite3.connect(self.path)
+        try:
+            tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "releases" not in tables or "release_names" in tables:
+                return
+            fd, name = tempfile.mkstemp(prefix=self.path.name + ".pre-migration-", suffix=".sqlite", dir=self.path.parent)
+            os.close(fd)
+            target = sqlite3.connect(name)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+        finally:
+            source.close()
+
+    @staticmethod
+    def _version_time(metadata, created_at):
+        for source, value in (("workflow_completed_at", metadata.get("completed_at")), ("local_created_at", created_at)):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if parsed.tzinfo is not None:
+                    return parsed, source
+            except (AttributeError, TypeError, ValueError):
+                pass
+        return None, "unknown"
+
+    @staticmethod
+    def _assign_name(db, release_id, metadata, created_at):
+        if db.execute("SELECT 1 FROM release_names WHERE release_id=?", (release_id,)).fetchone():
+            return
+        moment, source = Store._version_time(metadata, created_at)
+        if moment is None:
+            return
+        day = moment.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y.%m.%d")
+        names = db.execute("SELECT display_version FROM release_names WHERE display_version LIKE ?", (day + "-%",)).fetchall()
+        sequence = max((int(row[0].rsplit("-", 1)[1]) for row in names), default=0) + 1
+        db.execute("INSERT INTO release_names VALUES(?,?,?,?)", (release_id, f"{day}-{sequence:02d}", moment.isoformat(), source))
+
+    def _backfill_release_names(self):
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT r.* FROM releases r LEFT JOIN release_names n ON r.release_id=n.release_id WHERE n.release_id IS NULL").fetchall()
+            def order(row):
+                moment, _ = self._version_time(json.loads(row["metadata"]), row["created_at"])
+                return (moment.timestamp() if moment else float("inf"), row["release_id"])
+            for row in sorted(rows, key=order):
+                self._assign_name(db, row["release_id"], json.loads(row["metadata"]), row["created_at"])
+
+    def version_names(self):
+        with self._lock, self.connect() as db:
+            return {row["release_id"]: row["display_version"] for row in db.execute("SELECT release_id,display_version FROM release_names")}
 
     @contextmanager
     def connect(self):
@@ -57,6 +122,16 @@ class Store:
     def put(self, key: str, value) -> None:
         with self._lock, self.connect() as db:
             db.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value, ensure_ascii=False)))
+
+    def replace_draft(self, expected, updated) -> bool:
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM kv WHERE key='draft'").fetchone()
+            current = json.loads(row["value"]) if row else None
+            if current != expected:
+                return False
+            db.execute("INSERT INTO kv(key,value) VALUES('draft',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(updated, ensure_ascii=False),))
+            return True
 
     def get_prefix(self, prefix: str) -> dict[str, object]:
         with self._lock, self.connect() as db:
@@ -140,9 +215,40 @@ class Store:
 
     def add_release(self, release_id: str, data_commit: str, code_commit: str, path: Path, metadata: dict):
         with self._lock, self.connect() as db:
-            db.execute("INSERT OR REPLACE INTO releases(release_id,data_commit,code_commit,path,created_at,metadata) VALUES(?,?,?,?,?,?)", (release_id, data_commit, code_commit, str(path), utc_now(), json.dumps(metadata, ensure_ascii=False)))
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT created_at,metadata FROM releases WHERE release_id=?", (release_id,)).fetchone()
+            created_at = existing["created_at"] if existing else utc_now()
+            if existing:
+                old = json.loads(existing["metadata"])
+                metadata = {**metadata, **{key: old[key] for key in ("summary", "origin") if key in old}}
+            db.execute("INSERT OR REPLACE INTO releases(release_id,data_commit,code_commit,path,created_at,metadata) VALUES(?,?,?,?,?,?)", (release_id, data_commit, code_commit, str(path), created_at, json.dumps(metadata, ensure_ascii=False)))
+            self._assign_name(db, release_id, metadata, created_at)
 
     def releases(self, limit=100):
         with self._lock, self.connect() as db:
-            rows = db.execute("SELECT * FROM releases ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = db.execute("SELECT r.*,n.display_version,n.version_time,n.version_time_source FROM releases r LEFT JOIN release_names n ON r.release_id=n.release_id ORDER BY r.created_at DESC LIMIT ?", (limit,)).fetchall()
             return [{**dict(row), "metadata": json.loads(row["metadata"])} for row in rows]
+
+    def release_record(self, release_id):
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT path, data_commit FROM releases WHERE release_id=?", (release_id,)).fetchone()
+            return dict(row) if row else None
+
+    def release_history(self):
+        with self._lock, self.connect() as db:
+            rows = db.execute("""
+                SELECT r.release_id, r.created_at, r.data_commit, n.display_version,
+                       n.version_time, n.version_time_source, json_extract(r.metadata,'$.origin') AS origin,
+                       json_extract(r.metadata,'$.summary') AS summary
+                FROM releases r LEFT JOIN release_names n USING(release_id)
+                ORDER BY r.created_at DESC, r.release_id DESC
+            """).fetchall()
+            deployed = dict(db.execute("""
+                SELECT json_extract(payload, '$.release_id'), MAX(updated_at) FROM tasks
+                WHERE status='succeeded' AND (kind='manual_deploy' OR
+                      json_extract(payload, '$.application_result.phase')='auto_deployed')
+                GROUP BY json_extract(payload, '$.release_id')
+            """))
+        return [{**dict(row), "summary": json.loads(row["summary"]) if row["summary"] else None,
+                 "origin": row["origin"] or "历史记录", "deployed_at": deployed.get(row["release_id"])}
+                for row in rows]

@@ -14,24 +14,49 @@
     <section class="intro">
       <h1 id="page-title">服务与规则管理</h1>
     </section>
-    <nav class="workspace-nav" aria-label="工作区">
-      <a href="#rules/services" data-workspace-link="rules">规则管理<span>服务与映射</span></a>
-      <a href="#strategies" data-workspace-link="strategies">策略组<span>选择与成员</span></a>
-      <a href="#versions" data-workspace-link="versions">版本<span>构建与候选</span></a>
-      <a href="#deployment" data-workspace-link="deployment">部署<span>自动部署与批准</span></a>
-      <a href="#records" data-workspace-link="records">记录<span>任务与审计</span></a>
+    <nav class="workspace-nav" aria-label="主导航">
+      <a href="#overview" data-workspace-link="overview">概览</a>
+      <a href="#rules/domains" data-workspace-link="rules">规则</a>
+      <a href="#strategies" data-workspace-link="strategies">策略</a>
+      <a href="#history" data-workspace-link="history">历史</a>
+      <a href="#settings" data-workspace-link="settings">设置</a>
     </nav>
     <div class="notice" id="global-notice" role="status" aria-live="polite" hidden></div>
     <div class="notice warning" id="compatibility-notice" role="status" hidden></div>
-    <p class="small muted remote-check" id="remote-check-status" aria-live="polite">GitHub 远端版本检查尚未运行。</p>
 
+
+    <section class="workspace-view" data-workspace="overview">
+      <section class="panel overview-panel">
+        <div class="panel-head"><div><p class="eyebrow">运行状态</p><h2>家庭网络规则</h2></div><div class="inline-actions"><span id="overview-status" class="tag neutral">等待检查</span><button id="overview-refresh" class="secondary compact">刷新状态</button></div></div>
+        <div id="overview-targets" class="overview-grid"></div>
+        <p class="small muted" id="overview-time"></p>
+      </section>
+      <section class="panel">
+        <h2>查询域名分流</h2>
+        <form id="lookup-form" class="lookup-form"><label>域名<input id="lookup-domain" placeholder="例如 api.example.com" required autocomplete="off" spellcheck="false"></label><label class="lookup-check"><input type="checkbox" id="lookup-connections"> 查询实际连接</label><button class="primary" type="submit">查询</button></form>
+        <div id="lookup-result" class="lookup-result" aria-live="polite" hidden></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><div><h2>待发布修改</h2></div><a class="text-link" href="#rules/domains">管理规则</a></div>
+        <div id="overview-changes" class="muted">正在读取草稿…</div>
+        <div class="inline-actions"><button class="primary" id="overview-publish" disabled>检查并发布</button><button class="secondary" id="overview-details">发布详情</button></div>
+      </section>
+      <section class="panel"><div class="panel-head"><h2>最近活动</h2><a class="text-link" href="#history">查看历史</a></div><div id="overview-activity"></div></section>
+    </section>
     <section class="workspace-view" id="workspace-rules" data-workspace="rules">
       <nav class="rules-tabs" aria-label="规则管理页面">
-        <a href="#rules/services" data-rules-tab-link="services">服务目录</a>
         <a href="#rules/domains" data-rules-tab-link="domains">自定义域名</a>
+        <a href="#rules/services" data-rules-tab-link="services">服务规则</a>
+        <a href="#rules/exclusions" data-rules-tab-link="exclusions">排除规则</a>
         <a href="#rules/mapping" data-rules-tab-link="mapping">策略映射</a>
       </nav>
-      <section class="tab-pane" id="rule-tab-services" data-rules-tab="services">
+      <section class="tab-pane" data-rules-tab="exclusions" hidden>
+        <section class="panel"><h2>排除规则</h2>
+          <p class="section-copy">从已验证规则的来源详情或审核报告添加排除。移除排除后，对应上游规则将在下次构建时重新参与检查。</p>
+          <div id="exclusion-list"></div>
+        </section>
+      </section>
+      <section class="tab-pane" id="rule-tab-services" data-rules-tab="services" hidden>
         <section class="panel" id="service-catalog-panel">
           <div class="panel-head"><div><h2>服务目录</h2></div><div class="panel-status"><span class="tag neutral" id="catalog-count">读取中</span><span class="tag neutral" id="draft-label">未读取</span></div></div>
           <div class="catalog-filters">
@@ -44,33 +69,40 @@
             <div class="inline-actions"><button class="secondary compact" id="batch-enable-preview">预览批量启用</button><button class="secondary compact" id="batch-disable-preview">预览批量停用</button><button class="primary compact" id="batch-apply" disabled>应用预览</button></div>
           </div>
           <pre id="batch-result" class="bulk-result" hidden></pre>
+          <div id="catalog-domains" class="lookup-result" hidden></div>
           <div class="table-wrap"><table class="catalog-table"><thead><tr><th>选择</th><th>服务</th><th>用途</th><th>规则启用 / 策略组</th><th>详情</th></tr></thead><tbody id="catalog-table"><tr><td colspan="5" class="empty">正在载入服务目录…</td></tr></tbody></table></div>
         </section>
       </section>
-      <section class="tab-pane" id="rule-tab-domains" data-rules-tab="domains" hidden>
+      <section class="tab-pane" id="rule-tab-domains" data-rules-tab="domains">
         <section class="panel" id="rules-editor">
           <div class="panel-head"><div><p class="eyebrow">自定义域名</p><h2>添加或维护单条规则</h2></div></div>
-          <p class="section-copy">一条规则只描述一个域名、匹配方式和逻辑类别。类别迁移会改变最终策略映射。</p>
+          <p class="section-copy">选择域名匹配范围和分流方式。修改后先保存为草稿，发布后生效。</p>
           <div class="rule-form">
             <label>域名<input id="rule-domain" placeholder="example.com" autocomplete="off" spellcheck="false"></label>
-            <label>匹配方式<select id="rule-match"><option value="EXACT">精确匹配</option><option value="SUFFIX">后缀匹配（含主域）</option></select></label>
-            <label>类别<select id="rule-category"></select></label>
+            <label>匹配方式<select id="rule-match"><option value="EXACT">仅此域名</option><option value="SUFFIX">此域名及所有子域名</option></select></label>
+            <label>分流方式<select id="rule-policy"><option value="">使用服务默认策略</option></select></label>
+            <label>所属服务<select id="rule-category"></select></label>
             <label>备注 <span class="optional">公开</span><input id="rule-note" maxlength="300" placeholder="可选：说明规则用途"></label>
             <button class="primary" id="rule-add">添加规则</button>
           </div>
-          <details class="bulk-box"><summary>批量预览与导入</summary><p class="small muted">每行可写裸域名（默认 EXACT / foreign_general）、DOMAIN,域名、DOMAIN-SUFFIX,域名，或 域名,EXACT|SUFFIX,类别ID。</p><textarea id="bulk-input" rows="4" placeholder="example.net&#10;DOMAIN,api.example.org&#10;DOMAIN-SUFFIX,example.com&#10;mail.example.net,EXACT,foreign_general"></textarea><div class="inline-actions"><button class="secondary" id="bulk-preview">预览</button><button class="secondary" id="bulk-apply" disabled>加入草稿</button></div><pre id="bulk-result" class="bulk-result" hidden></pre></details>
+          <p id="rule-preview" class="small muted" aria-live="polite"></p>
+          <details class="bulk-box"><summary>批量预览与导入</summary><p class="small muted">每行可写裸域名（默认 EXACT / foreign_general）、DOMAIN,域名、DOMAIN-SUFFIX,域名，或 域名,EXACT|SUFFIX,类别ID,策略组。策略组可省略，例 api.example.com,EXACT,foreign_general,RouteJP。</p><textarea id="bulk-input" rows="4" placeholder="example.net&#10;DOMAIN,api.example.org&#10;DOMAIN-SUFFIX,example.com&#10;mail.example.net,EXACT,foreign_general"></textarea><div class="inline-actions"><button class="secondary" id="bulk-preview">预览</button><button class="secondary" id="bulk-apply" disabled>加入草稿</button><button class="quiet" id="export-rules">导出启用的域名与策略</button></div><pre id="bulk-result" class="bulk-result" hidden></pre></details>
+          <details class="bulk-box"><summary>直连范围保护</summary><p class="muted">保护域名及子域名，避免代理规则覆盖。此项不会生成直连路由。</p><form id="direct-form" class="lookup-form"><label>域名<input id="direct-domain" placeholder="example.com" required></label><button class="secondary" type="submit">加入保护</button></form><div id="direct-list"></div></details>
           <details class="advanced-search"><summary>高级筛选</summary><div class="filter-row advanced-search-grid">
             <label>搜索域名<input id="rule-search" type="search" placeholder="输入域名片段" autocomplete="off"></label>
             <label>分类<select id="rule-filter-category"><option value="">全部分类</option></select></label>
             <label>状态<select id="rule-filter-status"><option value="">全部状态</option><option value="enabled">启用中</option><option value="disabled">已停用</option></select></label>
+            <label>分流策略<select id="rule-filter-policy"><option value="">全部策略</option></select></label>
+            <label>策略来源<select id="rule-filter-source"><option value="">全部来源</option><option value="explicit">独立指定</option><option value="category">继承类别</option></select></label>
           </div></details>
-          <div class="table-wrap"><table><thead><tr><th>域名</th><th>匹配</th><th>类别</th><th>状态</th><th>操作</th></tr></thead><tbody id="rules-table"><tr><td colspan="5" class="empty">尚未载入规则</td></tr></tbody></table></div>
+          <div class="inline-actions"><button class="quiet compact" id="rule-select-visible">选择当前列表</button><span id="rule-selection-count" class="muted">已选 0 条</span><select id="rule-batch-policy" aria-label="批量分流策略"><option value="">使用类别策略</option></select><button class="secondary compact" id="rule-batch-edit" disabled>批量修改策略</button><button class="secondary compact" id="rule-batch-delete" disabled>批量删除</button></div>
+          <div class="table-wrap"><table><thead><tr><th>选择</th><th>域名</th><th>匹配</th><th>分流策略</th><th>状态</th><th>操作</th></tr></thead><tbody id="rules-table"><tr><td colspan="6" class="empty">尚未载入规则</td></tr></tbody></table></div>
         </section>
       </section>
       <section class="tab-pane" id="rule-tab-mapping" data-rules-tab="mapping" hidden>
         <section class="panel" id="mapping-panel">
-          <div class="panel-head"><div><p class="eyebrow">策略映射</p><h2>配置类别与逻辑策略组</h2></div><span class="tag neutral">映射随规则数据保存</span></div>
-          <p class="section-copy">策略组是逻辑名称，现网节点选择留待策略组重整时确认。</p>
+          <div class="panel-head"><div><p class="eyebrow">策略映射</p><h2>配置服务的默认策略</h2></div><span class="tag neutral">映射随规则数据保存</span></div>
+          <p class="section-copy">修改会影响整个服务。只调整单个域名时，请使用自定义域名。</p>
           <details class="advanced-search" open><summary>高级搜索</summary><label class="mapping-search-label">类别、ID 或策略组<input id="mapping-search" type="search" placeholder="输入类别名、ID 或策略组"></label></details>
           <div class="table-wrap"><table><thead><tr><th>类别</th><th>启用</th><th>策略组</th><th>优先级</th><th>来源文件</th></tr></thead><tbody id="categories-table"></tbody></table></div>
         </section>
@@ -102,6 +134,7 @@
                 <div id="strategy-current-members" class="strategy-current-members"></div>
                 <div class="inline-actions"><button class="primary compact" id="strategy-select-save" disabled>立即切换并保存</button><span class="small muted" id="strategy-select-reason"></span></div>
               </section>
+              <p id="strategy-services" class="small muted"></p>
               <section class="strategy-section strategy-members-editor">
                 <div class="strategy-section-head"><div><h4>编辑组成员</h4><p>可添加节点或其他策略组；移除已选成员也需要预览确认。</p></div><span class="tag neutral" id="strategy-member-count">0 个成员</span></div>
                 <label class="strategy-catalog-search">搜索节点、策略组或 Provider<input id="strategy-catalog-search" type="search" placeholder="输入名称、类型或 Provider" autocomplete="off"></label>
@@ -127,7 +160,21 @@
       </dialog>
     </section>
 
-    <section class="workspace-view" id="workspace-versions" data-workspace="versions" hidden>
+    <section class="workspace-view" data-workspace="history" hidden>
+      <section class="panel"><h2>版本历史</h2><p class="muted">恢复历史版本前会校验产物，确认后才会应用到服务器。</p><div id="version-list"></div></section>
+    </section>
+    <section class="workspace-view" data-workspace="settings" hidden>
+      <section class="panel"><h2>自动更新</h2><p class="muted">自动发布仍受服务器部署配置和审核门禁限制。</p>
+        <p id="automation-effective" class="small muted"></p>
+        <form id="automation-form" class="automation-form">
+          <label><input type="checkbox" id="auto-check"> 自动检查更新</label>
+          <label><input type="checkbox" id="auto-build"> 自动生成规则</label>
+          <label><input type="checkbox" id="auto-publish"> 自动发布常规更新</label>
+          <button class="primary" type="submit">保存设置</button>
+        </form>
+      </section>
+    </section>
+    <section class="workspace-view" id="workspace-versions" data-workspace="history" hidden>
       <section class="panel" id="candidate-panel">
         <div class="panel-head"><div><h2>规则版本</h2><span class="version-stamp"><code id="candidate-short">尚无</code><span id="candidate-time">等待首个校验版本</span></span></div><div class="inline-actions"><span class="action-reason" id="build-reason"></span><button class="primary" id="build-button" disabled>发起构建</button><button class="secondary compact" id="refresh">刷新状态</button></div></div>
         <div id="candidate-detail" class="candidate-detail empty-state">还没有下载过规则版本。</div>
@@ -139,14 +186,21 @@
       </section>
     </section>
 
-    <section class="workspace-view" id="workspace-deployment" data-workspace="deployment" hidden>
+    <section class="workspace-view" id="workspace-deployment" data-workspace="settings" hidden>
+      <section class="panel">
+        <details><summary>规则来源与手动同步</summary>
+    <p class="small muted remote-check" id="remote-check-status" aria-live="polite">GitHub 远端版本检查尚未运行。</p>
+          <div id="rule-sources"></div>
+          <div class="inline-actions"><button class="secondary" id="sync-only">仅同步草稿</button><button class="quiet" id="reload-button">重新载入远端</button></div>
+        </details>
+      </section>
       <section class="panel" id="deployment-panel">
         <div class="panel-head"><div><p class="eyebrow">规则发布</p><h2>生成、检查与部署</h2></div><span class="tag warning" id="deployment-switch">读取状态…</span></div>
         <p class="small muted" id="deployment-target-status">尚无目标状态读取记录。</p>
         <div class="deployment-grid">
-          <div class="deployment-action"><h3>1. 生成并应用</h3><p>保存当前草稿并构建检查；启用自动部署后，常规更新自动应用，大改动等待批准。</p><button class="primary wide" id="generate-prepare" disabled>生成并应用</button><small class="action-reason" id="generate-reason">等待草稿和目标状态。</small></div>
-          <div class="deployment-action"><h3>2. 批准大改动</h3><p id="deploy-version-summary">仅大改动或自动部署未启用时，需要在此批准固定版本。</p><button class="primary wide" id="manual-deployment" disabled>批准部署此版本</button><small class="action-reason" id="manual-reason">等待双目标检查通过。</small></div>
-          <div class="deployment-action"><h3>3. 回退最近一次</h3><p>按已记录的上一运行版本回退，并验证两端读回。</p><button class="secondary wide" id="rollback-deployment" disabled>回退最近部署</button><small class="action-reason" id="rollback-reason">暂无可回退版本。</small></div>
+          <div class="deployment-action"><h3>生成并检查</h3><p>保存当前草稿并构建检查；启用自动部署后，常规更新自动应用，大改动等待批准。</p><button class="primary wide" id="generate-prepare" disabled>生成并应用</button><small class="action-reason" id="generate-reason">等待草稿和目标状态。</small></div>
+          <div class="deployment-action"><h3>确认发布</h3><p id="deploy-version-summary">仅大改动或自动部署未启用时，需要在此批准固定版本。</p><button class="primary wide" id="manual-deployment" disabled>批准部署此版本</button><small class="action-reason" id="manual-reason">等待双目标检查通过。</small></div>
+          <div class="deployment-action"><h3>恢复上一版本</h3><p>按已记录的上一运行版本回退，并验证两端读回。</p><button class="secondary wide" id="rollback-deployment" disabled>回退最近部署</button><small class="action-reason" id="rollback-reason">暂无可回退版本。</small></div>
         </div>
         <div id="deployment-diff" class="deployment-diff small muted" aria-live="polite">完成检查后显示与两端当前版本的差异。</div>
         <details class="deployment-details"><summary>版本选择与任务详情</summary>
@@ -158,7 +212,7 @@
       </section>
     </section>
 
-    <section class="workspace-view" id="workspace-records" data-workspace="records" hidden>
+    <section class="workspace-view" id="workspace-records" data-workspace="history" hidden>
       <section class="panel history-panel">
         <div class="panel-head"><div><h2>最近任务</h2></div><button class="secondary compact" id="download-history">下载审计记录</button></div>
         <div id="task-list" class="task-list"><p class="empty-state">暂时没有任务。</p></div>
@@ -168,12 +222,19 @@
         <div id="history-table" class="history-table"><p class="empty-state">等待载入。</p></div>
       </section>
     </section>
-    <footer>候选版本与目标运行版本分别记录，部署状态以目标读回为准。</footer>
+    <footer>版本状态以上次服务器检查为准，时间均为北京时间。</footer>
   </main>
+  <aside id="pipeline" aria-live="polite" class="pipeline" hidden></aside>
   <aside class="save-dock" id="action-bar" aria-label="草稿保存操作">
     <div class="save-dock-state"><span class="dock-indicator" id="dock-indicator"></span><div><strong id="draft-state-title">读取状态…</strong><span id="draft-state-detail">正在读取当前草稿状态。</span></div></div>
-    <div class="save-dock-actions"><span class="action-reason" id="save-reason"></span><button class="primary" id="save-button" disabled>保存到 GitHub</button><button class="quiet" id="reload-button">重新载入 GitHub</button></div>
+    <div class="save-dock-actions"><span class="action-reason" id="save-reason"></span><button class="quiet" id="undo-draft">撤销草稿</button><button class="primary" id="save-button" disabled>检查并发布</button></div>
   </aside>
+  <dialog id="publish-dialog" class="strategy-confirm-dialog" aria-labelledby="publish-title">
+    <h2 id="publish-title">确认检查并发布</h2>
+    <p>系统将保存草稿、生成规则并检查主备服务器。启用自动发布时，通过检查的常规更新会生效。</p>
+    <div id="publish-summary" class="publish-summary"></div>
+    <div class="inline-actions strategy-confirm-actions"><button class="secondary" id="publish-cancel">取消</button><button class="primary" id="publish-confirm">确认继续</button></div>
+  </dialog>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

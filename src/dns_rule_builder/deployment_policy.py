@@ -28,7 +28,7 @@ def automatic_enabled(path: Path | None) -> bool:
         return False
 
 
-def compare_releases(left: dict | None, right: dict) -> dict:
+def compare_releases(left: dict | None, right: dict, *, full_details: bool = False) -> dict:
     """Inputs must already have passed manifest verification; counts are never truncated."""
     result = {"release_id": right["release_id"], "baseline_release_id": left.get("release_id") if left else None,
               "policy_version": POLICY_VERSION, "decision": "blocked", "reasons": [],
@@ -63,8 +63,8 @@ def compare_releases(left: dict | None, right: dict) -> dict:
             or not {"force_direct", "source_configuration"} <= b["automatic_policy_inputs"].keys()):
         result["reasons"] = gate_reasons + ["版本缺少自动部署比较信息，请人工检查并准备所选版本"]
         return result
-    before = {(r["domain"], r["match_type"], r["category"]): r for r in a["normalized_rules"]}
-    after = {(r["domain"], r["match_type"], r["category"]): r for r in b["normalized_rules"]}
+    before = {(r["domain"], r["match_type"], r["category"], bool(r.get("custom"))): r for r in a["normalized_rules"]}
+    after = {(r["domain"], r["match_type"], r["category"], bool(r.get("custom"))): r for r in b["normalized_rules"]}
     added = [after[k] for k in sorted(after.keys() - before.keys())]
     removed = [before[k] for k in sorted(before.keys() - after.keys())]
     strategy = [{"domain": k[0], "match_type": k[1], "category": k[2], "from": before[k].get("policy_group"), "to": after[k].get("policy_group")}
@@ -77,13 +77,16 @@ def compare_releases(left: dict | None, right: dict) -> dict:
     new_categories = {r["category"]: r for r in right.get("category_status", [])}
     category_strategy = [{"category": k, "from": old_categories[k].get("policy_group"), "to": new_categories[k].get("policy_group")}
                          for k in sorted(old_categories.keys() & new_categories.keys()) if old_categories[k].get("policy_group") != new_categories[k].get("policy_group")]
+    limit = None if full_details else 50
     result.update(added_count=len(added), removed_count=len(removed), rule_count_delta=len(added) - len(removed),
                   changed_count=len(added) + len(removed), baseline_count=len(before),
                   change_fraction=(len(added) + len(removed)) / len(before) if before else None,
                   strategy_change_count=len(strategy), category_strategy_change_count=len(category_strategy),
-                  category_counts=category_counts, added_rules=added[:50], removed_rules=removed[:50],
-                  strategy_changes=strategy[:50], category_strategy_changes=category_strategy[:50],
-                  truncated={"added_rules": len(added) > 50, "removed_rules": len(removed) > 50, "strategy_changes": len(strategy) > 50})
+                  category_counts=category_counts, added_rules=added[:limit], removed_rules=removed[:limit],
+                  strategy_changes=strategy[:limit], category_strategy_changes=category_strategy[:limit],
+                  truncated={"added_rules": not full_details and len(added) > 50,
+                             "removed_rules": not full_details and len(removed) > 50,
+                             "strategy_changes": not full_details and len(strategy) > 50})
     reasons = []
     if any(a[k] != b[k] for k in ("code_identity", "builder_version", "source_capability_version", "compiler_capability_version", "license_capability_version")):
         reasons.append("构建程序或规则语义能力变化")

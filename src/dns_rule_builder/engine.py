@@ -814,7 +814,10 @@ class Builder:
                 domain = canonical_domain(str(item.get("domain", "")))
             except ValueError as exc:
                 raise BuildError(f"custom rule {index}: {exc}") from exc
-            rules.append(Rule(domain, kind, category, cfg["provider_name"], cfg["policy_group"], int(cfg["priority"]), "custom", "data/custom-rules.yaml", self.custom_revision, index, True))
+            policy = item.get("policy_group", cfg["policy_group"])
+            if not isinstance(policy, str) or policy not in self.policies:
+                raise BuildError(f"custom rule {index}: unknown policy_group {policy!r}")
+            rules.append(Rule(domain, kind, category, cfg["provider_name"], policy, int(cfg["priority"]), "custom", "data/custom-rules.yaml", self.custom_revision, index, True))
 
         # Keep duplicate provenance and custom status in the model; renderers
         # deduplicate output syntax without losing source evidence.
@@ -986,7 +989,7 @@ class Builder:
                 "selected_refs": sorted(selected_refs, key=lambda ref: (str(ref["category"]), str(ref["file"]))),
                 "file_sha256": dict(sorted(file_hashes.items())),
             }
-        identity_inputs = {"schema_version": 4, "source_capability_version": 1, "compiler_capability_version": 2, "license_capability_version": 1, "source_license_provenance": {key: {name: value for name, value in item.items() if name not in {"license_path", "notice_path"}} for key, item in self.source_license_materials.items()}, "source_license_blockers": self.source_license_blockers, "source_profile_observations": self.source_profile_observations, "provider_map": provider_map, "sources": source_manifest, "build_purpose": self.build_purpose, "builder_version": __version__, "code_commit": self.code_commit, "code_identity": code_identity, "config_identity": config_identity, "custom_rules_sha256": custom_hash, "source_approvals_sha256": self.source_approvals_sha256, "approved_exclusions_sha256": self.approved_exclusions_sha256, "approved_exclusions": self.approved_exclusions, "exclusion_report": self.exclusion_report, "unsupported_dispositions_sha256": self.unsupported_dispositions_sha256, "user_unsupported_dispositions": self.user_unsupported_dispositions, "unsupported_dispositions": self.unsupported_dispositions, "unsupported_disposition_report": self.unsupported_disposition_report, "shared_domain_reviews_sha256": self.shared_domain_reviews_sha256, "shared_domain_reviews": self.shared_domain_reviews, "data_revision": release_data_revision, "source_revision": self.source_revision, "source_archive_sha256": self.source_archive_sha256, "source_file_sha256": source_hashes, "normalized_rules": normalized_rules, "mihomo_rule_order": mihomo_rule_order, "decision": decision}
+        identity_inputs = {"schema_version": 4, "source_capability_version": 1, "compiler_capability_version": 3, "license_capability_version": 1, "source_license_provenance": {key: {name: value for name, value in item.items() if name not in {"license_path", "notice_path"}} for key, item in self.source_license_materials.items()}, "source_license_blockers": self.source_license_blockers, "source_profile_observations": self.source_profile_observations, "provider_map": provider_map, "sources": source_manifest, "build_purpose": self.build_purpose, "builder_version": __version__, "code_commit": self.code_commit, "code_identity": code_identity, "config_identity": config_identity, "custom_rules_sha256": custom_hash, "source_approvals_sha256": self.source_approvals_sha256, "approved_exclusions_sha256": self.approved_exclusions_sha256, "approved_exclusions": self.approved_exclusions, "exclusion_report": self.exclusion_report, "unsupported_dispositions_sha256": self.unsupported_dispositions_sha256, "user_unsupported_dispositions": self.user_unsupported_dispositions, "unsupported_dispositions": self.unsupported_dispositions, "unsupported_disposition_report": self.unsupported_disposition_report, "shared_domain_reviews_sha256": self.shared_domain_reviews_sha256, "shared_domain_reviews": self.shared_domain_reviews, "data_revision": release_data_revision, "source_revision": self.source_revision, "source_archive_sha256": self.source_archive_sha256, "source_file_sha256": source_hashes, "normalized_rules": normalized_rules, "mihomo_rule_order": mihomo_rule_order, "decision": decision}
 
         # Bound into the release identity so a direct exception change cannot be
         # mistaken for an ordinary custom-domain update by the manager.
@@ -1051,7 +1054,7 @@ class Builder:
 
         artifact_hashes = {str(p.relative_to(temp)): sha256_file(p) for p in sorted(temp.rglob("*")) if p.is_file()}
         release_id = hashlib.sha256(canonical_json({"identity_inputs": identity_inputs, "artifact_sha256": artifact_hashes})).hexdigest()
-        manifest = {"schema_version": 4, "source_capability_version": 1, "compiler_capability_version": 2, "license_capability_version": 1, "source_license_provenance": identity_inputs["source_license_provenance"], "source_license_blockers": self.source_license_blockers, "source_profile_observations": self.source_profile_observations, "provider_map": provider_map, "sources": source_manifest, "release_id": release_id, "build_purpose": self.build_purpose, "input_snapshot_time_utc": self.input_snapshot_time_utc, "builder_version": __version__, "code_commit": self.code_commit, "code_revision": hashlib.sha256(canonical_json(code_identity)).hexdigest(), "data_revision": release_data_revision, "source_revision": self.source_revision, "source_file_sha256": source_hashes, "custom_rules_sha256": custom_hash, "source_approvals_sha256": self.source_approvals_sha256, "approved_exclusions_sha256": self.approved_exclusions_sha256, "approved_exclusions": self.approved_exclusions, "exclusion_report": self.exclusion_report, "unsupported_dispositions_sha256": self.unsupported_dispositions_sha256, "user_unsupported_dispositions": self.user_unsupported_dispositions, "unsupported_dispositions": self.unsupported_dispositions, "unsupported_disposition_report": self.unsupported_disposition_report, "shared_domain_reviews_sha256": self.shared_domain_reviews_sha256, "shared_domain_reviews": self.shared_domain_reviews, "identity_inputs": identity_inputs, "artifact_sha256": artifact_hashes, "statistics": statistics, "category_status": categories_report, "mihomo_rule_order": mihomo_rule_order, **decision}
+        manifest = {"schema_version": 4, "source_capability_version": 1, "compiler_capability_version": 3, "license_capability_version": 1, "source_license_provenance": identity_inputs["source_license_provenance"], "source_license_blockers": self.source_license_blockers, "source_profile_observations": self.source_profile_observations, "provider_map": provider_map, "sources": source_manifest, "release_id": release_id, "build_purpose": self.build_purpose, "input_snapshot_time_utc": self.input_snapshot_time_utc, "builder_version": __version__, "code_commit": self.code_commit, "code_revision": hashlib.sha256(canonical_json(code_identity)).hexdigest(), "data_revision": release_data_revision, "source_revision": self.source_revision, "source_file_sha256": source_hashes, "custom_rules_sha256": custom_hash, "source_approvals_sha256": self.source_approvals_sha256, "approved_exclusions_sha256": self.approved_exclusions_sha256, "approved_exclusions": self.approved_exclusions, "exclusion_report": self.exclusion_report, "unsupported_dispositions_sha256": self.unsupported_dispositions_sha256, "user_unsupported_dispositions": self.user_unsupported_dispositions, "unsupported_dispositions": self.unsupported_dispositions, "unsupported_disposition_report": self.unsupported_disposition_report, "shared_domain_reviews_sha256": self.shared_domain_reviews_sha256, "shared_domain_reviews": self.shared_domain_reviews, "identity_inputs": identity_inputs, "artifact_sha256": artifact_hashes, "statistics": statistics, "category_status": categories_report, "mihomo_rule_order": mihomo_rule_order, **decision}
         _write_json(temp / "manifest.json", manifest)
         releases = output_root / "releases"
         releases.mkdir(parents=True, exist_ok=True)
@@ -1160,7 +1163,8 @@ def verify_manifest(release_dir: Path) -> dict[str, Any]:
         if source_files != identity_inputs.get("source_file_sha256"):
             raise BuildError("manifest per-source file hashes do not match source_file_sha256")
     if "compiler_capability_version" in identity_inputs:
-        if identity_inputs.get("compiler_capability_version") != 2 or manifest.get("compiler_capability_version") != 2:
+        compiler = identity_inputs["compiler_capability_version"]
+        if compiler not in (2, 3) or manifest.get("compiler_capability_version") != compiler:
             raise BuildError("unsupported compiler capability version")
         provider_map = identity_inputs.get("provider_map")
         if manifest.get("provider_map") != provider_map or not isinstance(provider_map, list):
@@ -1222,6 +1226,9 @@ def verify_manifest(release_dir: Path) -> dict[str, Any]:
                 right_custom = bool(right.get("custom")) and right.get("match_type") == "EXACT"
                 if left_custom != right_custom:
                     before, after = (left_index, right_index) if left_custom else (right_index, left_index)
+                elif compiler >= 3 and bool(left.get("custom")) != bool(right.get("custom")):
+                    # Older releases may order a narrower upstream rule first.
+                    before, after = (left_index, right_index) if left.get("custom") else (right_index, left_index)
                 elif _plan_narrower(left, right) or _plan_narrower(right, left):
                     before, after = (left_index, right_index) if _plan_narrower(left, right) else (right_index, left_index)
                 elif left.get("domain") == right.get("domain") and left.get("match_type") == right.get("match_type"):
@@ -1424,7 +1431,7 @@ def verify_manifest(release_dir: Path) -> dict[str, Any]:
         duplicate_fields["sources"] = identity_inputs.get("sources")
         duplicate_fields["source_capability_version"] = 1
     if "compiler_capability_version" in identity_inputs:
-        duplicate_fields["compiler_capability_version"] = 2
+        duplicate_fields["compiler_capability_version"] = identity_inputs["compiler_capability_version"]
         duplicate_fields["provider_map"] = identity_inputs.get("provider_map")
     if "license_capability_version" in identity_inputs:
         duplicate_fields["license_capability_version"] = 1

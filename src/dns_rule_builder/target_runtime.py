@@ -113,6 +113,9 @@ def _sha(data: bytes) -> str:
 
 DIRECT_PROVIDER_NAMES = {"LAN", "Direct", "ChinaDownloadCDN", "iCloudChina", "ApplePushNotificationService", "AppleSoftwareUpdates", "ESET_China"}
 REGIONAL_GROUPS = ("香港自动策略", "台湾自动策略", "日本自动策略", "韩国自动策略", "新国自动策略", "美国自动策略", "英国自动策略", "法国自动策略", "德国自动策略")
+FIXED_ROUTES = dict(zip(("RouteHK", "RouteTW", "RouteJP", "RouteKR", "RouteSG",
+                         "RouteUS", "RouteGB", "RouteFR", "RouteDE"), REGIONAL_GROUPS, strict=True))
+
 
 
 _SMARTDNS_CONFIG_ERROR_PATTERNS = (
@@ -276,7 +279,7 @@ class TargetRuntime:
 
     @staticmethod
     def _managed_policy_groups(config: dict[str, Any], managed_names: set[str]) -> set[str]:
-        protected = set(REGIONAL_GROUPS) | {"ProxySelect"} | DIRECT_PROVIDER_NAMES
+        protected = set(REGIONAL_GROUPS) | set(FIXED_ROUTES) | {"ProxySelect"} | DIRECT_PROVIDER_NAMES
         groups = {item.get("name"): item for item in config.get("proxy-groups", []) if isinstance(item, dict)}
         return {name for name in managed_names if name not in protected and isinstance(groups.get(name), dict)
                 and groups[name].get("type") == "select"}
@@ -734,6 +737,14 @@ class TargetRuntime:
                 raise TargetRuntimeError(f"provider {name} has unsupported policy group")
             if policy in DIRECT_PROVIDER_NAMES:
                 raise TargetRuntimeError(f"dynamic policy {policy} collides with a protected provider")
+            if policy in FIXED_ROUTES:
+                fixed = {"name": policy, "type": "select", "proxies": [FIXED_ROUTES[policy]]}
+                if policy in by_name and by_name[policy] != fixed:
+                    raise TargetRuntimeError("fixed regional route collides with an existing group")
+                if policy not in by_name:
+                    by_name[policy] = fixed
+                    groups.append(fixed)
+                continue
             if policy not in by_name:
                 group = {"name": policy}
                 groups.append(group)
@@ -1144,6 +1155,34 @@ class TargetRuntime:
         if live.get(policy, {}).get("now") not in names and selected is None:
             raise TargetRuntimeError("current strategy selection is unavailable")
         return rendered
+
+    def _domain_connections(self, target: dict[str, Any], domain: str) -> dict[str, Any]:
+        # Filter on the target. Never forward other hosts, IPs, processes or traffic counters.
+        if ("mihomo" not in target["services"] or not isinstance(domain, str) or len(domain) > 253
+                or "." not in domain or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                                           for part in domain.split("."))):
+            raise TargetRuntimeError("invalid connection query")
+        with self._mihomo_request(target, "/connections") as response:
+            raw = response.read(MAX_FILE + 1)
+        if len(raw) > MAX_FILE:
+            raise TargetRuntimeError("connection snapshot too large")
+        payload = json.loads(raw)
+        rows = payload.get("connections") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise TargetRuntimeError("invalid connection snapshot")
+        matches = []
+        for row in rows:
+            meta = row.get("metadata") if isinstance(row, dict) else None
+            if not isinstance(meta, dict) or str(meta.get("host", "")).lower().rstrip(".") != domain:
+                continue
+            chains = row.get("chains")
+            if not isinstance(chains, list):
+                continue
+            matches.append({**{key: row[key][:160] for key in ("start", "rule", "rulePayload")
+                               if isinstance(row.get(key), str)},
+                            "chains": [item[:128] for item in chains[:8] if isinstance(item, str)]})
+        matches.sort(key=lambda item: item.get("start", ""), reverse=True)
+        return {"ok": True, "connections": matches[:5]}
 
     def _strategy_operation(self, target_id: str, operation: str, header: dict[str, Any]) -> dict[str, Any]:
         target = self._target(target_id)
@@ -2489,7 +2528,12 @@ class TargetRuntime:
                 # tracks approved strategy overlays on top of the staged release.
                 self._integration(target, current)
                 self._check_service_status(target)
-            return {"ok": True, "target_id": target_id, "current_release_id": current}
+            result = {"ok": True, "target_id": target_id, "current_release_id": current}
+            if header.get("include_capabilities") is True and "mihomo" in target["services"]:
+                result["fixed_routes"] = FIXED_ROUTES
+            return result
+        if operation == "connections":
+            return self._domain_connections(self._target(target_id), header.get("domain"))
         if operation in {"strategies", "strategy-select", "strategy-preview", "strategy-apply"}:
             return self._strategy_operation(target_id, operation, header)
         raise TargetRuntimeError("unsupported operation")
