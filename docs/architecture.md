@@ -1,5 +1,7 @@
 # DNS Rule Builder R0 架构规格
 
+> 本文保留早期 R0/P4 设计。实际源码已包含受限 SSH 双目标部署和恢复流程，自动部署受配置与审核门禁控制。现行操作见 [应用 README](../README.md)及 网络规则变更流程（本地 `HomeLab/network/docs/rule-change-workflow.md`）。
+
 ## 服务边界和数据流
 
 ```text

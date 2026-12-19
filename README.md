@@ -1,8 +1,10 @@
 # DNS Rule Builder
 
+> 本文同时保留历次验收数据。当前 NAS 配置见 network Compose（本地 `HomeLab/nas/stacks/network/compose.yaml`），网络操作入口见 域名规则变更流程（本地 `HomeLab/network/docs/rule-change-workflow.md`）。生产运行版本、开关和主备状态需从规则台及目标读回确认。2026-12-10 的应用部署和未保存草稿状态见 [部署收据](docs/deployment-receipt-2026-12-10.md)。
+
 旧版管理器升级记录见[2026-10-13 维护收据](docs/deployment-receipt-2026-10-13.md)。日常规则更新在网页完成；镜像/helper 升级单独安排。
 
-本项目从锁定的上游规则快照和已保存配置生成 SmartDNS 与 Mihomo 候选规则。管理 Web、GitHub Actions 工作流和 schema-v4 部署状态机已实现。2026-10-11 已完成 17 类基线的正式 GitHub CI、不可变 Release、重复构建复用与公开 GHCR 镜像验收，见[发布收据](docs/publication-receipt-2026-10-11.md)。当前代码支持常规更新自动部署、大改动人工批准，自动开关缺省关闭；代码能力不代表生产已经启用。当前生产版本、目标状态和部署开关以[生产迁移收据](docs/production-migration-receipt-2026-10-11.md)及后续更新收据为准；[迁移预检](docs/production-preflight-2026-10-11.md)是历史阶段记录。
+本项目从锁定的上游规则快照和已保存配置生成 SmartDNS 与 Mihomo 候选规则。管理 Web、GitHub Actions 工作流和 schema-v4 部署状态机已实现。2026-10-11 已完成 17 类基线的正式 GitHub CI、不可变 Release、重复构建复用与公开 GHCR 镜像验收，见[发布收据](docs/publication-receipt-2026-10-11.md)。当前代码支持常规更新自动部署、大改动人工批准，自动开关缺省关闭；代码能力不代表生产已经启用。生产版本、目标状态和部署开关以规则台与目标实时读回为准，[生产迁移收据](docs/production-migration-receipt-2026-10-11.md)及后续收据仅记录当时状态；[迁移预检](docs/production-preflight-2026-10-11.md)是历史阶段记录。
 
 扩充后的本地候选默认启用 60 个类别，包含 2,416 个独立域名语义项与 63 个 Provider 片段；与已发布基线比较未减少原有规则。来源审批及隔离匹配检查已通过，部分 CDN、Paramount+ 播放和字幕下载依赖仍有明确覆盖限制，见[扩充验收](docs/coverage-acceptance-2026-10-11.md)。此候选尚不能替代正式发布和目标实机验收。
 
@@ -102,7 +104,7 @@ Mihomo 顶层 `proxy-providers` 属于节点订阅配置，不属于 DNS 规则�
 
 ## Schema 4 目标适配（P4）
 
-config/targets-v4.yaml 将 NAS 备用目标定义为 SmartDNS-only，将 VM104 主目标定义为 SmartDNS + Mihomo。src/dns_rule_builder/target_v4.py 校验产物哈希、动态 Provider 列表、EXACT/SUFFIX 语义和目标角色，并提供持久化 stage-both → validate-both → backup-activate → main-activate 状态机及模拟器。受限 SSH transport 与独立 target 入口通过实际配置哈希、服务状态和版本标记读回验证运行版本，并保留旧 schema-3 完整配置恢复路径。是否可接受新人工部署由 `maintenance_disabled` 明确控制；缺省按禁用处理，旧 `deployment_enabled` 仅兼容恢复旧任务。设备安装与实机验收状态见当前生产收据及[生产安装说明](docs/production-installation.md)。
+config/targets-v4.yaml 将 NAS 备用目标定义为 SmartDNS-only，将 VM104 主目标定义为 SmartDNS + Mihomo。src/dns_rule_builder/target_v4.py 校验产物哈希、动态 Provider 列表、EXACT/SUFFIX 语义和目标角色，并提供持久化 stage-both → validate-both → backup-activate → main-activate 状态机及模拟器。受限 SSH transport 与独立 target 入口通过实际配置哈希、服务状态和版本标记读回验证运行版本，并保留旧 schema-3 完整配置恢复路径。是否可接受新人工部署由 `maintenance_disabled` 明确控制；缺省按禁用处理，旧 `deployment_enabled` 仅兼容恢复旧任务。设备安装与实机验收历史见[部署收据](docs/deployment-receipt-2026-12-10.md)及[首次生产安装说明](docs/production-installation.md)。
 
 管理员可在 Web 的“策略”工作区读取主目标当前选择，并编辑受规则构建器管理的策略组候选。全局节点目录仅返回经过清理的策略组、静态节点、配置中明确声明的 proxy-provider 节点和 `REJECT`；订阅 URL、认证信息、配置路径与 provider 虚拟 Compatible/default 条目不进入网页。点击“选择”会将当前选择立即写入目标并读回、持久化；修改候选需先预览，确认后由目标离线校验完整 Mihomo 配置，再 reload、恢复其他组选择并读回。该操作通过登录会话、CSRF 与串行任务队列执行；`maintenance_disabled: true` 时只允许查看和预览，所有已排队任务仍会在执行前再次检查维护开关。候选偏好保存在 VM104 的 root 管理状态中，后续规则准备和受支持的回滚会沿用有效偏好；实际节点消失或名称歧义时会显示提示并拒绝猜测。
 

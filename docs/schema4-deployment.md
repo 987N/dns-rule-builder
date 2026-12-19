@@ -1,5 +1,7 @@
 # Schema-v4 部署接口与本地模拟器
 
+> 本文记录 schema-v4 初期模拟器设计。当前源码还包含真实 SSH target、恢复与受控自动部署。开关和实际运行版本须在规则台及目标读回核对。见 [应用 README](../README.md)。
+
 ## 边界
 
 Schema-v4 定义在新项目内，用来验证经过 manifest 校验的规则版本如何包装成 target payload，以及如何持久化双目标部署步骤。它不安装生产适配器、不建立 SSH/HTTP 设备连接、不修改旧仓库或现有 target schema。`config/targets-v4.yaml` 的 `deployment_enabled` 默认 `false`，代码调用也默认拒绝新部署。

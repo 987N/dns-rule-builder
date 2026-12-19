@@ -1,5 +1,7 @@
 # GitHub CI 与规则快照接口
 
+> 下文远端验收数字与链接属于历史测试。当前工作流实现见仓库 .github/workflows；现役配置见 NAS network 栈（本地 `HomeLab/nas/stacks/network/compose.yaml`）。部署状态需通过规则台及目标验证。
+
 公开仓库 [987N/dns-rule-builder](https://github.com/987N/dns-rule-builder) 已上传实现代码，并完成真实 GitHub Actions 验收。`main` 保存工作流和程序，`rules-data` 只保存 `rules-data/state.yaml` 一份原子 YAML 状态。该文件包含类别开关、逻辑策略映射、优先级、自定义规则、直连声明、已审核排除项和共享域名审核记录。来源排除项按类别、规范域名和 EXACT/SUFFIX 类型逐条匹配，只删除相应上游来源规则；不会删除自定义规则，也不会推断父子域。无效、重复或未命中的记录保留在 `reports/excluded-rules.json` 并阻止审核通过/部署。排除项及其 SHA、结果报告均进入 manifest 身份。
 
 NAS 保存规则时应使用 Contents API 读取文件 SHA，并在更新请求中带回 SHA。409/422 冲突要求重新读取、合并和确认，不能覆盖远端更新。工作流 dispatch 固定使用 `main`，输入为完整 `rules-data` commit SHA、request UUID 和可选自定义-only smoke 标志。Actions 从 `rules-data` 分支验证输入提交可达性，再用 `git show` 读取该提交的 YAML；数据分支只解析为受限数据结构，不 checkout 或执行其内容。

@@ -1,5 +1,7 @@
 # 开发验收收据
 
+> 本文为 2026-10-10 开发验收快照。生产迁移和后续修复见 [迁移收据](production-migration-receipt-2026-10-11.md)与 [12 月修复收据](deployment-receipt-2026-12-10.md)。现网状态须从规则台和目标读回确认。
+
 日期：2026-10-10。实现由 Luna 执行，主 Agent 独立检查、运行测试与隔离实例。本文件区分开发结果、外部验收和生产状态。
 
 ## 已获得的证据
@@ -14,7 +16,7 @@
 
 ## 真实二进制隔离语义
 
-SmartDNS 镜像来自当前 NAS Compose 的 image 字段，固定摘要为 `pikuzheng/smartdns@sha256:2144b28fc74db476661d5a12c5b741eb1316451bb703f9dec9e1794f98eb28ff`，二进制报告 `1.2026.v48.4.2`。实例使用 `--network none`，仅查询容器内 `127.0.0.1:53`：
+当时的 SmartDNS 镜像来自 NAS Compose 的 image 字段，固定摘要为 `pikuzheng/smartdns@sha256:2144b28fc74db476661d5a12c5b741eb1316451bb703f9dec9e1794f98eb28ff`，二进制报告 `1.2026.v48.4.2`。实例使用 `--network none`，仅查询容器内 `127.0.0.1:53`：
 
 | Domain Set 项 | 查询 | 结果 |
 |---|---|---|

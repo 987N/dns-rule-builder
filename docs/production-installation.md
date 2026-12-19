@@ -1,5 +1,7 @@
 # Production installation plan
 
+> 本文保留首次迁移和安装过程，文中旧版本、开关与服务名仅对应当时的阶段。现行 Compose 以 NAS network 栈（本地 `HomeLab/nas/stacks/network/compose.yaml`）为准，应用能力见 [README](../README.md)，后续修复及验证见 [2026-12-10 收据](deployment-receipt-2026-12-10.md)。操作前核对当前配置与目标状态。
+
 This document records the D3 installation and first manual migration for the separate HomeLab NAS stack. The migration has completed target activation and bounded DNS/HTTP checks; see the [production migration receipt](production-migration-receipt-2026-10-11.md) for the authoritative command results and current Caddy/old-review status. The managed production rules are no longer on the legacy version.
 
 The formal Builder Release `rules-215d045c6b3fb94f017bba7721e22f1c774824d1564d530baccb5213234c09ea` is active on both NAS and VM104. It was built from code `c20c91e` and image `ghcr.io/987n/dns-rule-builder@sha256:66f3b197be352fb1f2a379e21a4512ef60fb5b4ac6d0ff53bfd4a1a5d0196721`. It contains 60 enabled categories, 59 nonempty categories, 2,416 domain rules and 63 Providers. Main and gateway checks returned 84 DNS `NOERROR` results; 22 EXACT/SUFFIX probes passed, and limited HTTPS requests returned Baidu `200`, Google `204`, and OpenAI `401`. These are bounded checks, not universal service or client coverage.

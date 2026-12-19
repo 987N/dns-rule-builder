@@ -1,5 +1,7 @@
 # Mihomo 策略组模板
 
+> 本文件描述本地模板和历史隔离测试。模板中的占位符及测试产物不能直接用于现网。生产策略选择通过规则台操作，见 网络规则变更流程（本地 `HomeLab/network/docs/rule-change-workflow.md`）。
+
 `config/mihomo-policy-template.yaml` 描述逻辑选择组，不包含订阅节点或现网配置。它覆盖 `config/policies.yaml` 的每个策略组，并额外定义统一的 `Proxy` 选择组和 `regional_groups` 中声明的区域选择组。默认示例只有“香港节点”和“美国节点”：用途组及 Google、YouTube、Gemini、Telegram、Netflix、DisneyPlus、PrimeVideo、HBO、Hulu、Abema、Bahamut 等独立服务组可以直接选 `Proxy`、区域组或 `REJECT`，没有自动 `DIRECT` 回退；`Proxy` 也可选择这两个区域组或 `REJECT`。每个区域组使用 `__USER_SELECT_PROXY_NODE__` 作为待手动绑定的节点占位符，并保留 `REJECT`。具体现有区域组清单及节点成员要到迁移时逐项核对；此模板没有读取生产配置，也未选定真实节点。Gemini 服务默认映射到独立的 `Gemini` 组；`AI` 仍保留为合法逻辑组，供旧 rules-data 覆盖兼容。模板校验器检查区域名称重复/冲突、组引用、缺失策略组、循环、占位符作用范围和 DIRECT 成员。
 
 生产模板保留区域组里的 `__USER_SELECT_PROXY_NODE__` 占位符，且明确返回 `deployable: false`。各用途和服务组仅提供手动选择路径，尚未选择真实生产节点。隔离测试可使用 `--test-proxy-reject` 将 `Proxy` 以及所有承载未绑定节点占位符的区域组固定到 `REJECT`，输出使用本机 `mixed-port: 17890` 与 `external-controller: 127.0.0.1:19090`，不定义出站代理。测试产物只用于隔离验证，规则顺序不变。
