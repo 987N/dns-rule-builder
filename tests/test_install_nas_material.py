@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts/install-nas-production.sh"
 IMAGE = "ghcr.io/987n/dns-rule-builder@sha256:" + "a" * 64
 HELPER_PATH = REPO / "scripts/prepare_nas_backup.py"
-COMPOSE_INSTALL = REPO.parents[1] / "nas/stacks/dns-rule-builder/install.sh"
+COMPOSE_INSTALL = REPO.parents[1] / "nas/stacks/network/dns-rule-builder/install.sh"
 SPEC = importlib.util.spec_from_file_location("prepare_nas_backup", HELPER_PATH)
 assert SPEC and SPEC.loader
 backup_helper = importlib.util.module_from_spec(SPEC)
@@ -28,7 +28,7 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def _fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
+def _fixture(tmp_path: Path, *, image: str = IMAGE) -> tuple[dict[str, str], Path]:
     pack = tmp_path / "pack"
     files = {
         "image-digest.txt": IMAGE + "\n",
@@ -38,9 +38,12 @@ def _fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "builder/src/dns_rule_builder/__init__.py": "\n",
         "builder/src/dns_rule_builder/target_agent.py": "\n",
         "builder/src/dns_rule_builder/target_runtime.py": "\n",
-        "compose/stacks/dns-rule-builder/README.md": "stack readme\n",
-        "compose/stacks/dns-rule-builder/compose.yaml": "services: {}\n",
-        "compose/stacks/dns-rule-builder/install.sh": "#!/bin/sh\nexit 0\n",
+        "compose/stacks/network/dns-rule-builder/README.md": "stack readme\n",
+        "compose/stacks/network/compose.yaml": (
+            f"services:\n  dns-rule-builder:\n    image: {image}\n"
+            "  smartdns-backup:\n    profiles: [standby]\n"
+        ),
+        "compose/stacks/network/dns-rule-builder/install.sh": "#!/bin/sh\nexit 0\n",
         "compose/config/dns-rule-builder/targets-v4.yaml": "schema_version: 4\ndeployment_enabled: false\ntargets: {}\n",
     }
     for rel, content in files.items():
@@ -66,12 +69,10 @@ def _fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
     _write(secret_dir / "known_hosts", f"10.77.0.4 {pub[0]} {pub[1]}\n10.255.50.2 {pub[0]} {pub[1]}\n")
     (secret_dir / "known_hosts").chmod(0o600)
     _write(compose / "secrets/local/homegateway-review/web_password", "existing-admin-password\n")
-    _write(root / "vol1/1000/DockerData/_compose/stacks/smartdns-backup/compose.yaml", "smartdns existing stack\n")
+    _write(compose / "stacks/network/compose.yaml", files["compose/stacks/network/compose.yaml"])
+    (compose / "stacks/network/smartdns-backup").mkdir(parents=True)
     _write(root / "vol1/1000/DockerData/smartdns-backup/rules/versions/release/rules.txt", "existing rules\n")
     (root / "vol1/1000/DockerData/smartdns-backup/rules/current").symlink_to("versions/release")
-    _write(root / "vol1/1000/DockerData/homegateway-review/review.json", "old review state\n")
-    _write(root / "vol1/1000/DockerData/homegateway-rules-controller/controller.json", "old controller state\n")
-    _write(compose / "config/network/caddy/Caddyfile", "rules.lclwf.date { reverse_proxy old }\n")
     home.mkdir(parents=True)
     sshdir = home / ".ssh"
     _write(sshdir / "authorized_keys", "ssh-ed25519 " + pub[1] + " old-key\n")
@@ -110,6 +111,29 @@ def test_nas_install_script_dry_run_only_plans_and_preserves_existing_files(tmp_
     assert not (root / "vol1/1000/DockerData/dns-rule-builder").exists()
     assert authorized.read_bytes() == original_authorized
     assert not (root / "etc/dns-rule-target-v4.yaml").exists()
+
+
+@pytest.mark.parametrize("change", ["missing", "drift", "symlink"])
+def test_shared_compose_must_match_reviewed_file(tmp_path: Path, change: str) -> None:
+    env, root = _fixture(tmp_path)
+    path = root / "vol1/1000/DockerData/_compose/stacks/network/compose.yaml"
+    if change == "drift":
+        path.write_text("services: {}\n")
+    else:
+        path.unlink()
+        if change == "symlink":
+            path.symlink_to(tmp_path / "pack/compose/stacks/network/compose.yaml")
+    result = _run(env)
+    assert result.returncode != 0
+    assert "compose" in result.stderr.lower()
+    assert not (root / "vol1/1000/DockerData/dns-rule-builder").exists()
+
+
+def test_reviewed_image_must_match_shared_stack(tmp_path: Path) -> None:
+    env, _ = _fixture(tmp_path, image="ghcr.io/987n/dns-rule-builder:latest")
+    result = _run(env)
+    assert result.returncode != 0
+    assert "Builder image" in result.stderr
 
 
 def test_missing_pat_fails_before_any_installation(tmp_path: Path) -> None:
@@ -201,8 +225,8 @@ def test_symlinked_secret_path_is_rejected_in_dry_run(tmp_path: Path) -> None:
 def _required_backup_sources(root: Path) -> None:
     for source in backup_helper.REQUIRED_SOURCES:
         path = root / source.lstrip("/")
-        if source.endswith("/Caddyfile"):
-            _write(path, "caddy route\n")
+        if source.endswith("/compose.yaml"):
+            _write(path, "services: {}\n")
         else:
             path.mkdir(parents=True, exist_ok=True)
 
@@ -213,7 +237,7 @@ def test_scoped_backup_helper_preserves_links_and_sqlite_snapshot(tmp_path: Path
     rules = root / "vol1/1000/DockerData/smartdns-backup/rules"
     _write(rules / "versions/release/domains.txt", "rules\n")
     (rules / "current").symlink_to("versions/release")
-    db = root / "vol1/1000/DockerData/homegateway-rules-controller/controller.sqlite3"
+    db = rules / "controller.sqlite3"
     db.parent.mkdir(parents=True, exist_ok=True)
     source_db = sqlite3.connect(db)
     source_db.execute("PRAGMA journal_mode=WAL")
@@ -227,13 +251,15 @@ def test_scoped_backup_helper_preserves_links_and_sqlite_snapshot(tmp_path: Path
     backup_parent.mkdir(mode=0o700)
     backup = backup_parent / "snapshot-1"
     backup.mkdir(mode=0o700)
-    receipt_file = backup_helper.create_backup(root, backup, [])
+    shared = "/vol1/1000/DockerData/_compose/stacks/network/compose.yaml"
+    receipt_file = backup_helper.create_backup(root, backup, [shared])
+    assert json.loads(receipt_file.read_text())["sources"].count(shared) == 1
 
     copied_rules = backup / "files/vol1/1000/DockerData/smartdns-backup/rules"
     assert (copied_rules / "current").is_symlink()
     assert os.readlink(copied_rules / "current") == "versions/release"
     assert (copied_rules / "versions/release/domains.txt").stat().st_mode & 0o777 == (rules / "versions/release/domains.txt").stat().st_mode & 0o777
-    copied_db = backup / "files/vol1/1000/DockerData/homegateway-rules-controller/controller.sqlite3"
+    copied_db = copied_rules / "controller.sqlite3"
     assert not Path(str(copied_db) + "-wal").exists()
     assert not Path(str(copied_db) + "-shm").exists()
     assert copied_db.stat().st_uid == db.stat().st_uid
@@ -255,7 +281,7 @@ def test_scoped_backup_helper_preserves_links_and_sqlite_snapshot(tmp_path: Path
 def test_scoped_backup_helper_requires_all_production_sources_before_copy(tmp_path: Path) -> None:
     root = tmp_path / "nas-source"
     _required_backup_sources(root)
-    missing = root / backup_helper.REQUIRED_SOURCES[3].lstrip("/")
+    missing = root / backup_helper.REQUIRED_SOURCES[1].lstrip("/")
     missing.rmdir()
     backup_parent = tmp_path / "protected-backups"
     backup_parent.mkdir(mode=0o700)

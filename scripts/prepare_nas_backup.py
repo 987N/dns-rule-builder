@@ -15,11 +15,9 @@ import time
 
 
 REQUIRED_SOURCES = (
-    "/vol1/1000/DockerData/_compose/stacks/smartdns-backup",
+    "/vol1/1000/DockerData/_compose/stacks/network/smartdns-backup",
     "/vol1/1000/DockerData/smartdns-backup/rules",
-    "/vol1/1000/DockerData/homegateway-review",
-    "/vol1/1000/DockerData/homegateway-rules-controller",
-    "/vol1/1000/DockerData/_compose/config/network/caddy/Caddyfile",
+    "/vol1/1000/DockerData/_compose/stacks/network/compose.yaml",
 )
 SQLITE_HEADER = b"SQLite format 3\x00"
 OPTIONAL_EXACT = {
@@ -28,9 +26,9 @@ OPTIONAL_EXACT = {
     "/usr/local/lib/dns-rule-target-v4",
     "/usr/local/sbin/dns-rule-target-v4",
     "/etc/sudoers.d/dns-rule-target-v4",
-    "/vol1/1000/DockerData/_compose/stacks/dns-rule-builder/README.md",
-    "/vol1/1000/DockerData/_compose/stacks/dns-rule-builder/compose.yaml",
-    "/vol1/1000/DockerData/_compose/stacks/dns-rule-builder/install.sh",
+    "/vol1/1000/DockerData/_compose/stacks/network/dns-rule-builder/README.md",
+    "/vol1/1000/DockerData/_compose/stacks/network/compose.yaml",
+    "/vol1/1000/DockerData/_compose/stacks/network/dns-rule-builder/install.sh",
     "/vol1/1000/DockerData/_compose/config/dns-rule-builder/targets-v4.yaml",
     "/etc/dns-rule-builder-preparation-receipt.json",
 }
@@ -158,7 +156,7 @@ def create_backup(nas_root: pathlib.Path, backup_dir: pathlib.Path, optional_sou
         if source not in OPTIONAL_EXACT and not valid_authorized_keys:
             raise ValueError(f"optional backup source is outside the allowlist: {source}")
         optional_path = nas_root / source.lstrip("/")
-        if source.startswith("/") and (optional_path.exists() or optional_path.is_symlink()):
+        if source not in all_sources and source.startswith("/") and (optional_path.exists() or optional_path.is_symlink()):
             all_sources.append(source)
 
     # Validate every mandatory source before creating a partial snapshot.
@@ -166,7 +164,7 @@ def create_backup(nas_root: pathlib.Path, backup_dir: pathlib.Path, optional_sou
         path = nas_root / source.lstrip("/")
         if path.is_symlink() or not path.exists() or not os.access(path, os.R_OK):
             raise ValueError(f"required backup source missing, unreadable, or unsafe: {source}")
-        if source.endswith("/Caddyfile"):
+        if source.endswith("/compose.yaml"):
             if not path.is_file():
                 raise ValueError(f"required backup file is not regular: {source}")
         elif not path.is_dir():

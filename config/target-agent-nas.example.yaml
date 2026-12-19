@@ -10,16 +10,16 @@ targets:
     managed_uid: 0
     legacy_link: /vol1/1000/DockerData/smartdns-backup/rules/current
     guard_files:
-      compose_config: /vol1/1000/DockerData/_compose/stacks/smartdns-backup/compose.yaml
+      compose_config: /vol1/1000/DockerData/_compose/stacks/network/compose.yaml
     allowed_files: [smartdns/proxy-domains.txt]
     allowed_file_prefixes: []
     binaries: {}
     binary_probe_commands:
       smartdns: [docker, exec, smartdns-backup, sha256sum, /usr/sbin/smartdns]
     configs:
-      smartdns: /vol1/1000/DockerData/_compose/stacks/smartdns-backup/config/smartdns.conf
+      smartdns: /vol1/1000/DockerData/_compose/stacks/network/smartdns-backup/config/smartdns.conf
     integration:
-      smartdns_config: /vol1/1000/DockerData/_compose/stacks/smartdns-backup/config/smartdns.conf
+      smartdns_config: /vol1/1000/DockerData/_compose/stacks/network/smartdns-backup/config/smartdns.conf
       mihomo_config: null
       smartdns_rules_root: /etc/smartdns/rules/builder-v4
       mihomo_rules_root: null
@@ -40,6 +40,8 @@ targets:
         - {domain: mtalk.google.com, match_type: EXACT}
         - {domain: update.googleapis.com, match_type: EXACT}
         - {domain: googletraveladservices.com, match_type: SUFFIX}
+    # Fixed-image example only. Match the validator to the running SmartDNS binary.
+    # On auto-updated hosts retain the reviewed live-image probe and validator.
     validate_commands:
       smartdns:
         - timeout
@@ -69,11 +71,15 @@ targets:
         - docker
         - compose
         - --project-name
-        - smartdns-backup
+        - network
         - --project-directory
-        - /vol1/1000/DockerData/_compose/stacks/smartdns-backup
+        - /vol1/1000/DockerData/_compose/stacks/network
+        - --env-file
+        - /vol1/1000/DockerData/_compose/stacks/network/.env
+        - --profile
+        - standby
         - -f
-        - /vol1/1000/DockerData/_compose/stacks/smartdns-backup/compose.yaml
+        - /vol1/1000/DockerData/_compose/stacks/network/compose.yaml
         - up
         - -d
         - --no-deps

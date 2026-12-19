@@ -54,9 +54,9 @@ builder/scripts/prepare_nas_backup.py
 builder/src/dns_rule_builder/__init__.py
 builder/src/dns_rule_builder/target_agent.py
 builder/src/dns_rule_builder/target_runtime.py
-compose/stacks/dns-rule-builder/README.md
-compose/stacks/dns-rule-builder/compose.yaml
-compose/stacks/dns-rule-builder/install.sh
+compose/stacks/network/dns-rule-builder/README.md
+compose/stacks/network/compose.yaml
+compose/stacks/network/dns-rule-builder/install.sh
 compose/config/dns-rule-builder/targets-v4.yaml
 '
 for rel in $required; do
@@ -100,23 +100,33 @@ nas_key=$secret_dir/nas_target_ed25519
 vm_key=$secret_dir/vm104_target_ed25519
 known_hosts=$secret_dir/known_hosts
 target_config=$compose_root/config/dns-rule-builder/targets-v4.yaml
-stack_dir=$compose_root/stacks/dns-rule-builder
+stack_dir=$compose_root/stacks/network/dns-rule-builder
+network_compose=$compose_root/stacks/network/compose.yaml
+safe_path "$(root_path "$network_compose")"
+[ -f "$(root_path "$network_compose")" ] || fail 'install the reviewed network Compose from nas/ first; this installer never writes the shared Compose'
+cmp -s "$pack_root/compose/stacks/network/compose.yaml" "$(root_path "$network_compose")" || fail 'shared network Compose differs from the reviewed pack'
+python3 - "$pack_root/compose/stacks/network/compose.yaml" "$image" <<'PYCOMPOSE' || fail 'unexpected network services, Builder image or standby profile'
+import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as stream:
+    services = yaml.safe_load(stream)["services"]
+if (services["dns-rule-builder"]["image"] != sys.argv[2]
+        or services["smartdns-backup"].get("profiles") != ["standby"]):
+    raise SystemExit(1)
+PYCOMPOSE
 agent_config=/etc/dns-rule-target-v4.yaml
 agent_lib=/usr/local/lib/dns-rule-target-v4
 agent_bin=/usr/local/sbin/dns-rule-target-v4
 sudoers_file=/etc/sudoers.d/dns-rule-target-v4
 for p in "$data_dir" "$compose_root" "$secret_dir" "$pat_file" "$admin_password_file" "$session_file" "$nas_key" "$vm_key" "$known_hosts" "$target_config" "$stack_dir" "$agent_config" "$agent_lib" "$agent_bin" "$sudoers_file" /etc/dns-rule-builder-preparation-receipt.json; do safe_path "$(root_path "$p")"; done
 backup_sources='
-/vol1/1000/DockerData/_compose/stacks/smartdns-backup
+/vol1/1000/DockerData/_compose/stacks/network/compose.yaml
+/vol1/1000/DockerData/_compose/stacks/network/smartdns-backup
 /vol1/1000/DockerData/smartdns-backup/rules
-/vol1/1000/DockerData/homegateway-review
-/vol1/1000/DockerData/homegateway-rules-controller
-/vol1/1000/DockerData/_compose/config/network/caddy/Caddyfile
 '
 for p in $backup_sources; do
   host_path=$(root_path "$p"); safe_path "$host_path"
   [ -e "$host_path" ] && [ ! -L "$host_path" ] || fail "required pre-install backup source is missing or unsafe: $p"
-  case "$p" in */Caddyfile) [ -f "$host_path" ] || fail "backup source is not a regular file: $p" ;; *) [ -d "$host_path" ] || fail "backup source is not a directory: $p" ;; esac
+  case "$p" in */compose.yaml) [ -f "$host_path" ] || fail "backup source is not a regular file: $p" ;; *) [ -d "$host_path" ] || fail "backup source is not a directory: $p" ;; esac
   [ -r "$host_path" ] || fail "backup source is not readable: $p"
 done
 for p in "$pat_file" "$admin_password_file" "$session_file" "$nas_key" "$vm_key" "$known_hosts"; do
@@ -160,8 +170,8 @@ if [ -f "$authorized_host" ]; then
   key_match=$(awk -v blob="$key_blob" '{for(i=1;i<=NF;i++) if($i==blob){print; exit}}' "$authorized_host")
   [ -z "$key_match" ] || [ "$key_match" = "$forced_line" ] || fail 'NAS key already exists with different authorization options'
 fi
-for rel in README.md compose.yaml install.sh; do
-  src=$pack_root/compose/stacks/dns-rule-builder/$rel; dst=$(root_path "$stack_dir/$rel")
+for rel in README.md install.sh; do
+  src=$pack_root/compose/stacks/network/dns-rule-builder/$rel; dst=$(root_path "$stack_dir/$rel")
   if [ -e "$dst" ]; then [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst" || fail "refusing to overwrite existing stack file: $dst"; fi
 done
 app_target_src=$pack_root/compose/config/dns-rule-builder/targets-v4.yaml
@@ -170,7 +180,7 @@ if [ -e "$app_target_dst" ]; then [ -f "$app_target_dst" ] && [ ! -L "$app_targe
 
 printf 'NAS preparation plan (no service actions):\n'
 printf '  image: %s\n  pack lock: %s\n' "$image" "$manifest_hash"
-printf '  install missing Compose/config files under %s\n' "$(root_path "$compose_root")"
+printf '  install missing support/config files under %s\n' "$(root_path "$compose_root")"
 printf '  normalize six dedicated secret files to 10001:10001/0600; keep old review password untouched\n'
 printf '  prepare app data directory %s as 10001:10001/0700\n' "$(root_path "$data_dir")"
 printf '  install restricted NAS target helper and append its dedicated forced-command key\n'
@@ -180,7 +190,7 @@ if [ "${APPLY:-0}" != 1 ]; then
   exit 0
 fi
 
-backup_parent=$(root_path /vol1/1000/DockerData/dns-rule-builder-install-backups)
+backup_parent=$(root_path /vol2/1000/DockerBackups/installations/dns-rule-builder-install-backups)
 safe_path "$backup_parent"
 install -d -o root -g root -m 0700 "$backup_parent"
 backup_dir=$backup_parent/pre-install-$(date -u +%Y%m%dT%H%M%SZ)-$$
@@ -189,7 +199,7 @@ set -- --nas-root "$nas_root" --backup-dir "$backup_dir"
 for p in \
   "$authorized_keys" "$agent_config" "$agent_lib" "$agent_bin" "$sudoers_file" \
   /usr/local/libexec/smartdns-backup-target \
-  "$stack_dir/README.md" "$stack_dir/compose.yaml" "$stack_dir/install.sh" "$target_config" \
+  "$stack_dir/README.md" "$stack_dir/install.sh" "$target_config" \
   /etc/dns-rule-builder-preparation-receipt.json; do
   set -- "$@" --optional-source "$p"
 done
@@ -201,12 +211,12 @@ install -o root -g root -m 0644 "$receipt_src" "$receipt_dst"
 install -d -o 10001 -g 10001 -m 0700 "$(root_path "$secret_dir")"
 for p in "$pat_file" "$admin_password_file" "$session_file" "$nas_key" "$vm_key" "$known_hosts"; do chown 10001:10001 "$(root_path "$p")"; chmod 0600 "$(root_path "$p")"; done
 install -d -o 10001 -g 10001 -m 0700 "$(root_path "$data_dir")"
-for rel in README.md compose.yaml install.sh; do
+for rel in README.md install.sh; do
   dst=$(root_path "$stack_dir/$rel")
   if [ ! -e "$dst" ]; then
     install -d -o 1000 -g 1001 -m 0755 "$(dirname "$dst")"
     mode=0644; [ "$rel" != install.sh ] || mode=0755
-    install -o 1000 -g 1001 -m "$mode" "$pack_root/compose/stacks/dns-rule-builder/$rel" "$dst"
+    install -o 1000 -g 1001 -m "$mode" "$pack_root/compose/stacks/network/dns-rule-builder/$rel" "$dst"
   fi
 done
 if [ ! -e "$app_target_dst" ]; then install -d -o 1000 -g 1001 -m 0755 "$(dirname "$app_target_dst")"; install -o 1000 -g 1001 -m 0644 "$app_target_src" "$app_target_dst"; fi
