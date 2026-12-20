@@ -280,6 +280,39 @@ class Store:
             rows = db.execute("SELECT r.*,n.display_version,n.version_time,n.version_time_source FROM releases r LEFT JOIN release_names n ON r.release_id=n.release_id ORDER BY r.created_at DESC LIMIT ?", (limit,)).fetchall()
             return [{**dict(row), "metadata": json.loads(row["metadata"])} for row in rows]
 
+    def dashboard_releases(self, candidate_id, limit=10):
+        """Return only the release fields used by the dashboard."""
+        with self._lock, self.connect() as db:
+            rows = db.execute("""
+                SELECT r.release_id, r.data_commit, r.created_at, n.display_version,
+                       n.version_time, n.version_time_source,
+                       json_extract(r.metadata, '$.completed_at') AS completed_at,
+                       json_extract(r.metadata, '$.origin') AS origin,
+                       CASE WHEN r.release_id=? THEN json_extract(r.metadata, '$.manifest.statistics.rule_count') END AS rule_count,
+                       CASE WHEN r.release_id=? THEN
+                         (SELECT count(*) FROM json_each(r.metadata, '$.manifest.category_status')) END AS category_count,
+                       CASE WHEN r.release_id=? THEN json_extract(r.metadata, '$.manifest.deployment_allowed') END AS deployment_allowed,
+                       CASE WHEN r.release_id=? THEN json_extract(r.metadata, '$.manifest.deployment_blockers') END AS blockers
+                FROM releases r LEFT JOIN release_names n USING(release_id)
+                ORDER BY r.created_at DESC LIMIT ?
+            """, (candidate_id, candidate_id, candidate_id, candidate_id, limit)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            manifest = {
+                "statistics": {"rule_count": item.pop("rule_count")},
+                "category_count": item.pop("category_count"),
+                "deployment_allowed": bool(item.pop("deployment_allowed")),
+                "deployment_blockers": json.loads(item.pop("blockers") or "[]"),
+            }
+            item["metadata"] = {
+                "completed_at": item.pop("completed_at"),
+                "origin": item.pop("origin"),
+                "manifest": manifest,
+            }
+            result.append(item)
+        return result
+
     def release_record(self, release_id):
         with self._lock, self.connect() as db:
             row = db.execute("SELECT path, data_commit FROM releases WHERE release_id=?", (release_id,)).fetchone()

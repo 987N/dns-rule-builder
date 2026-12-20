@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from bisect import bisect_left
 import fcntl
 import hashlib
 import ipaddress
@@ -1087,6 +1088,39 @@ class Builder:
         return {"source_revision": self.source_revision, "items": result}
 
 
+def _potential_overlap_pairs(rules):
+    """Yield overlapping domain candidates in the original pair order."""
+    # Preserve the old exhaustive path for malformed or legacy rule types.
+    if any(not isinstance(row, dict) or not isinstance(row.get("domain"), str)
+           or row.get("match_type") not in ("EXACT", "SUFFIX") for row in rules):
+        for left in range(len(rules)):
+            for right in range(left + 1, len(rules)):
+                yield left, right
+        return
+    by_domain = {}
+    suffixes = {}
+    for index, row in enumerate(rules):
+        domain = row["domain"]
+        by_domain.setdefault(domain, []).append(index)
+        if row["match_type"] == "SUFFIX":
+            suffixes.setdefault(domain, []).append(index)
+    reversed_domains = sorted((domain[::-1], domain) for domain in by_domain)
+    for left, row in enumerate(rules):
+        domain = row["domain"]
+        candidates = set(by_domain[domain])
+        labels = domain.split(".")
+        for offset in range(1, len(labels)):
+            candidates.update(suffixes.get(".".join(labels[offset:]), ()))
+        if row["match_type"] == "SUFFIX":
+            prefix = domain[::-1] + "."
+            pos = bisect_left(reversed_domains, (prefix, ""))
+            while pos < len(reversed_domains) and reversed_domains[pos][0].startswith(prefix):
+                candidates.update(by_domain[reversed_domains[pos][1]])
+                pos += 1
+        for right in sorted(index for index in candidates if index > left):
+            yield left, right
+
+
 def verify_manifest(release_dir: Path) -> dict[str, Any]:
     try:
         if release_dir.is_symlink() or not release_dir.is_dir():
@@ -1217,29 +1251,28 @@ def verify_manifest(release_dir: Path) -> dict[str, Any]:
         member_rank = {member_index: provider_rank[provider["name"]] for provider in provider_map for member_index in provider["member_indices"]}
         equal_scope_cross_policy = False
         from .provider_plan import _strictly_narrower as _plan_narrower, _overlap as _plan_overlap
-        for left_index, left in enumerate(normalized):
-            for right_index in range(left_index + 1, len(normalized)):
-                right = normalized[right_index]
-                if left.get("policy_group") == right.get("policy_group") or not _plan_overlap(left, right):
+        for left_index, right_index in _potential_overlap_pairs(normalized):
+            left, right = normalized[left_index], normalized[right_index]
+            if left.get("policy_group") == right.get("policy_group") or not _plan_overlap(left, right):
+                continue
+            left_custom = bool(left.get("custom")) and left.get("match_type") == "EXACT"
+            right_custom = bool(right.get("custom")) and right.get("match_type") == "EXACT"
+            if left_custom != right_custom:
+                before, after = (left_index, right_index) if left_custom else (right_index, left_index)
+            elif compiler >= 3 and bool(left.get("custom")) != bool(right.get("custom")):
+                # Older releases may order a narrower upstream rule first.
+                before, after = (left_index, right_index) if left.get("custom") else (right_index, left_index)
+            elif _plan_narrower(left, right) or _plan_narrower(right, left):
+                before, after = (left_index, right_index) if _plan_narrower(left, right) else (right_index, left_index)
+            elif left.get("domain") == right.get("domain") and left.get("match_type") == right.get("match_type"):
+                if left.get("priority") == right.get("priority"):
+                    equal_scope_cross_policy = True
                     continue
-                left_custom = bool(left.get("custom")) and left.get("match_type") == "EXACT"
-                right_custom = bool(right.get("custom")) and right.get("match_type") == "EXACT"
-                if left_custom != right_custom:
-                    before, after = (left_index, right_index) if left_custom else (right_index, left_index)
-                elif compiler >= 3 and bool(left.get("custom")) != bool(right.get("custom")):
-                    # Older releases may order a narrower upstream rule first.
-                    before, after = (left_index, right_index) if left.get("custom") else (right_index, left_index)
-                elif _plan_narrower(left, right) or _plan_narrower(right, left):
-                    before, after = (left_index, right_index) if _plan_narrower(left, right) else (right_index, left_index)
-                elif left.get("domain") == right.get("domain") and left.get("match_type") == right.get("match_type"):
-                    if left.get("priority") == right.get("priority"):
-                        equal_scope_cross_policy = True
-                        continue
-                    before, after = (left_index, right_index) if left.get("priority", 0) < right.get("priority", 0) else (right_index, left_index)
-                else:
-                    continue
-                if member_rank[before] >= member_rank[after]:
-                    raise BuildError("provider map violates custom or specificity precedence")
+                before, after = (left_index, right_index) if left.get("priority", 0) < right.get("priority", 0) else (right_index, left_index)
+            else:
+                continue
+            if member_rank[before] >= member_rank[after]:
+                raise BuildError("provider map violates custom or specificity precedence")
         if equal_scope_cross_policy:
             decision = identity_inputs.get("decision", {})
             blockers = decision.get("deployment_blockers", [])

@@ -2,6 +2,8 @@
 import io
 import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 import yaml
@@ -47,6 +49,78 @@ def test_revision_automation_and_old_draft(admin):
     assert client.get("/api/state").json()["automation"] == options
     client.cookies.clear()
     assert client.get("/api/lookup?domain=example.org").status_code == 401
+
+
+def test_quick_state_skips_candidate_verification(admin, monkeypatch, tmp_path):
+    client, store, fake, project = admin
+    store.put("draft", {"state": custom_state(), "dirty": False})
+    rid = "a" * 64
+    (tmp_path / "data/candidate").symlink_to(tmp_path / "data/releases" / rid)
+    calls = []
+
+    def verify(path):
+        calls.append(path)
+        return {"deployment_blockers": [{"reason": "fixture"}]}
+
+    monkeypatch.setattr("dns_rule_builder.web.verify_manifest", verify)
+    quick = client.get("/api/state?view=quick")
+    assert quick.status_code == 200
+    assert quick.json()["deployment"]["candidate_blockers"] is None
+    assert calls == []
+    full = client.get("/api/state")
+    assert full.json()["deployment"]["candidate_blockers"] == [{"reason": "fixture"}]
+    assert calls == [tmp_path / "data/releases" / rid]
+
+
+def test_quick_state_projects_release_metadata(admin, monkeypatch, tmp_path):
+    client, store, fake, project = admin
+    store.put("draft", {"state": custom_state(), "dirty": False})
+    rid, old = "a" * 64, "b" * 64
+    root = tmp_path / "data"
+    (root / "candidate").symlink_to(root / "releases" / rid)
+    manifest = {"statistics": {"rule_count": 123}, "category_status": {"demo": {"large": "x" * 10000}},
+                "deployment_allowed": True, "deployment_blockers": []}
+    for release_id in (rid, old):
+        store.add_release(release_id, DATA_SHA, CODE_SHA, root / "releases" / release_id,
+                          {"manifest": manifest, "origin": "手动生成", "completed_at": "2026-12-20T00:00:00Z"})
+    monkeypatch.setattr("dns_rule_builder.web.verify_manifest", lambda _: {"deployment_blockers": []})
+    response = client.get("/api/state?view=quick")
+    assert response.status_code == 200
+    releases = {r["release_id"]: r for r in response.json()["releases"]}
+    projected = releases[rid]["metadata"]["manifest"]
+    assert projected["statistics"]["rule_count"] == 123
+    assert projected["category_count"] == 1
+    assert projected["deployment_allowed"] is True
+    assert "category_status" not in projected
+    assert "large" not in response.text
+    assert releases[old]["metadata"]["origin"] == "手动生成"
+    assert "category_status" in client.get("/api/state").json()["releases"][0]["metadata"]["manifest"]
+
+
+@pytest.mark.parametrize("endpoint", ["files", "state"])
+def test_manifest_verification_does_not_block_other_requests(admin, monkeypatch, tmp_path, endpoint):
+    client, store, fake, project = admin
+    store.put("draft", {"state": custom_state(), "dirty": False})
+    rid = "a" * 64
+    (tmp_path / "data/candidate").symlink_to(tmp_path / "data/releases" / rid)
+    entered, release = Event(), Event()
+
+    def verify(_path):
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("verification test timed out")
+        return {"deployment_blockers": [], "artifact_sha256": {}}
+
+    monkeypatch.setattr("dns_rule_builder.web.verify_manifest", verify)
+    url = f"/api/files/{rid}" if endpoint == "files" else "/api/state"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(client.get, url)
+        try:
+            assert entered.wait(3)
+            assert pool.submit(client.get, "/healthz").result(timeout=2).status_code == 200
+        finally:
+            release.set()
+        assert slow.result(timeout=3).status_code == 200
 
 
 def test_lookup_comparison_and_history_import(admin, tmp_path):

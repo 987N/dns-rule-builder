@@ -271,6 +271,9 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
     def draft_revision(draft):
         return hashlib.sha256(json.dumps(draft, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
+    def json_sha256(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
     def stale(request, draft):
         revision = request.headers.get("If-Match")
         return revision is not None and revision.strip('"') != draft_revision(draft)
@@ -278,12 +281,12 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
     def conflict():
         return JSONResponse({"error": "草稿已在其他页面或任务中更新，请保留当前编辑并重新载入后核对"}, status_code=409)
 
-    def deployment_summary() -> dict:
+    def deployment_summary(*, verify_candidate: bool = True) -> dict:
         enabled, target_ids, config_error = target_switch_state()
         candidate = settings.data_root / "candidate"
         candidate_id = candidate.resolve().name if candidate.is_symlink() else None
-        blockers = []
-        if candidate_id and re.fullmatch(r"[0-9a-f]{64}", candidate_id):
+        blockers = [] if verify_candidate else None
+        if verify_candidate and candidate_id and re.fullmatch(r"[0-9a-f]{64}", candidate_id):
             try:
                 manifest = verify_manifest(settings.data_root / "releases" / candidate_id)
                 blockers = manifest.get("deployment_blockers", [])
@@ -449,9 +452,12 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             latest_build["workflow_url"] = f"https://github.com/{settings.github_owner}/{settings.github_repository}/actions/runs/{run_id}" if isinstance(run_id, int) else None
         source_file = settings.project_root / "config/sources.yaml"
         sources = sorted(yaml.safe_load(source_file.read_text(encoding="utf-8"))["sources"])
+        quick = request.query_params.get("view") == "quick"
+        releases = await run_in_threadpool(store.dashboard_releases, candidate_release_id) if quick else await run_in_threadpool(store.releases, 10)
+        deployment = await run_in_threadpool(deployment_summary, verify_candidate=not quick)
         return {"sources": sources, "draft_revision": draft_revision(draft), "automation": automation(), "release_history": store.release_history(),
                 "version_names": store.version_names(), "synced_state": store.get("synced_state") if draft.get("dirty") else normalized_state,
-                "state": normalized_state, "dirty": draft.get("dirty", False), "base_sha": draft.get("base_sha"), "synced_commit": synced_commit, "remote_status": store.get("remote_status"), "categories": categories, "policies": sorted(policies), "service_catalog": service_metadata_for_api(settings.project_root), "compatibility_warnings": compatibility_warnings, "tasks": tasks[:20], "latest_build": latest_build, "releases": store.releases(10), "candidate_release_id": candidate_release_id, "deployment": deployment_summary(), "csrf": request.session["csrf"]}
+                "state": normalized_state, "dirty": draft.get("dirty", False), "base_sha": draft.get("base_sha"), "synced_commit": synced_commit, "remote_status": store.get("remote_status"), "categories": categories, "policies": sorted(policies), "service_catalog": service_metadata_for_api(settings.project_root), "compatibility_warnings": compatibility_warnings, "tasks": tasks[:20], "latest_build": latest_build, "releases": releases, "candidate_release_id": candidate_release_id, "deployment": deployment, "csrf": request.session["csrf"]}
 
     @app.put("/api/draft")
     async def update_draft(request: Request):
@@ -572,7 +578,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             evidence_task_id = None
             candidate = settings.data_root / "candidate"
             if candidate.is_symlink() and blocked_task_id is None:
-                verify_manifest(candidate.resolve())
+                await run_in_threadpool(verify_manifest, candidate.resolve())
                 source_rule = next((row for row in explain(candidate.resolve(), item["domain"]) if not row.get("custom") and row.get("category") == item["category"] and row.get("domain") == item["domain"] and row.get("match_type") == item["match_type"]), None)
             if source_rule is None and blocked_task_id is not None:
                 if item["match_type"] != "EXACT":
@@ -777,7 +783,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         denied = await api_guard(request)
         if denied:
             return denied
-        return deployment_summary()
+        return await run_in_threadpool(deployment_summary)
 
     @app.get("/api/strategies")
     async def strategies_status(request: Request):
@@ -863,7 +869,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             payload = json.loads(await bounded_body(request, 4096))
             if not isinstance(payload, dict) or set(payload) != {"release_id"}:
                 return JSONResponse({"error": "请求必须包含 release_id"}, status_code=422)
-            _path, _manifest = verified_local_release(payload["release_id"])
+            _path, _manifest = await run_in_threadpool(verified_local_release, payload["release_id"])
             if not target_switch_state()[1]:
                 return JSONResponse({"error": target_switch_state()[2] or "target 配置无效"}, status_code=409)
             request_id = str(uuid.uuid4())
@@ -909,7 +915,9 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         if denied:
             return denied
         switches = automation()
-        result = update_status(store.tasks(1000), switches, store.get("synced"))
+        def load_status():
+            return update_status(store.tasks(1000), switches, store.get("synced"))
+        result = await run_in_threadpool(load_status)
         result.update({"schedule": {"time": "04:17", "timezone": "Asia/Shanghai"},
                        "enabled": bool(switches.get("build") and switches.get("publish")
                                        and automatic_enabled(settings.target_config_file))})
@@ -960,7 +968,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             payload = json.loads(await bounded_body(request, 4096))
             if not isinstance(payload, dict) or set(payload) != {"release_id"}:
                 return JSONResponse({"error": "请求必须包含 release_id"}, status_code=422)
-            _path, _manifest = verified_local_release(payload["release_id"])
+            _path, _manifest = await run_in_threadpool(verified_local_release, payload["release_id"])
             _enabled, target_ids, error = target_switch_state()
             if error or not target_ids:
                 return JSONResponse({"error": error or "没有配置双目标"}, status_code=409)
@@ -997,17 +1005,19 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             if not isinstance(prep, dict) or prep.get("phase") != "validated":
                 return JSONResponse({"error": "该 request 尚无双目标校验成功的准备记录"}, status_code=409)
             release_id = prep.get("release_id")
-            _manifest_path, manifest = verified_local_release(release_id)
+            _manifest_path, manifest = await run_in_threadpool(verified_local_release, release_id)
             attestation = store.get(f"target-attestation:{release_id}")
             if not isinstance(attestation, dict) or attestation.get("request_id") != request_id:
                 return JSONResponse({"error": "准备记录没有对应的本地目标 attestation"}, status_code=409)
             expires = attestation.get("expires_at")
             if not isinstance(expires, str) or datetime.fromisoformat(expires.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
                 return JSONResponse({"error": "目标准备 attestation 已过期，请重新准备"}, status_code=409)
+            manifest_hash = await run_in_threadpool(json_sha256, manifest)
+            attestation_hash = await run_in_threadpool(json_sha256, attestation)
             authorization = {
                 "release_id": release_id, "request_id": request_id,
-                "manifest_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-                "attestation_sha256": hashlib.sha256(json.dumps(attestation, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                "manifest_sha256": manifest_hash,
+                "attestation_sha256": attestation_hash,
                 "authorized_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             }
             task_id = store.create_task("manual_deploy", {"release_id": release_id, "request_id": request_id, "intent": "human_manual_activation", "authorization": authorization}, dedupe_key=f"manual:{request_id}", dedupe_terminal=True, exclusive=True)
@@ -1034,7 +1044,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             if not isinstance(deployment, dict) or deployment.get("phase") not in {"succeeded", "rolling_back", "manual_intervention"}:
                 return JSONResponse({"error": "没有可回退的已部署版本"}, status_code=409)
             release_id = deployment.get("release_id")
-            verified_local_release(release_id)
+            await run_in_threadpool(verified_local_release, release_id)
             task_id = store.create_task("rollback", {"release_id": release_id, "request_id": str(uuid.uuid4()), "deployment_request_id": deployment_request_id, "intent": "human_manual_rollback"}, dedupe_key=f"rollback:{deployment_request_id}", exclusive=True)
             return JSONResponse({"task_id": task_id}, status_code=202)
         except (ValueError, BuildError, OSError) as exc:
@@ -1063,7 +1073,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             if busy_task_summary():
                 return JSONResponse({"error": "任务进行中，请稍后刷新"}, status_code=409)
             await run_in_threadpool(runner._record_target_status, configured_deployment())
-            return deployment_summary()
+            return await run_in_threadpool(deployment_summary)
         except (BuildError, OSError, ValueError, RuntimeError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=502)
 
@@ -1171,7 +1181,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             prior = store.get("draft")
             if not prior or not request.headers.get("If-Match") or stale(request, prior):
                 return conflict()
-            manifest = verified_local_release(payload["release_id"])[1]
+            _, manifest = await run_in_threadpool(verified_local_release, payload["release_id"])
             historical = await run_in_threadpool(load_history_draft, manifest, settings.project_root, github())
             updated = {"state": historical["state"], "base_sha": prior.get("base_sha"), "dirty": True}
             if busy_task_summary() or not store.replace_draft(prior, updated):
@@ -1192,8 +1202,9 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             rid, baseline = payload["release_id"], payload["baseline_release_id"]
             if rid == baseline:
                 raise ValueError("所选版本已在运行")
-            check_preparation_candidate(verified_local_release(rid)[1])
-            verified_local_release(baseline)
+            _, manifest = await run_in_threadpool(verified_local_release, rid)
+            check_preparation_candidate(manifest)
+            await run_in_threadpool(verified_local_release, baseline)
             enabled, targets, error = target_switch_state()
             if error or not enabled or len(targets) != 2 or busy_task_summary():
                 return JSONResponse({"error": error or "请确认维护开关、双目标配置及任务状态"}, status_code=409)
@@ -1233,7 +1244,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         current_candidate = settings.data_root / "candidate"
         candidate = release_id or (current_candidate.resolve().name if current_candidate.is_symlink() else None)
         try:
-            _candidate_path, right = verified_local_release(candidate)
+            _candidate_path, right = await run_in_threadpool(verified_local_release, candidate)
         except (ValueError, BuildError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         observed = store.get("target_actual_status") or {}
@@ -1244,14 +1255,14 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         baseline_id = actual_id if isinstance(actual_id, str) and re.fullmatch(r"[0-9a-f]{64}", actual_id) else None
         if baseline_id:
             try:
-                _baseline_path, left = verified_local_release(baseline_id)
+                _baseline_path, left = (None, right) if baseline_id == candidate else await run_in_threadpool(verified_local_release, baseline_id)
             except (ValueError, BuildError, OSError):
                 baseline_id = None
         if not baseline_id:
             left = None
         # This endpoint describes the last observation for display only. The worker
         # always re-reads devices before deciding and again before activation.
-        return {**compare_releases(left, right), "baseline_observed_at": observed.get("observed_at"),
+        return {**(await run_in_threadpool(compare_releases, left, right)), "baseline_observed_at": observed.get("observed_at"),
                 "baseline_label": "两端最近一致读回版本" if baseline_id else "目前无法识别两端一致且本机可验证的运行版本"}
 
     @app.get("/api/report/{release_id}/{report_name}")
@@ -1275,7 +1286,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             return JSONResponse({"error": "版本 ID 无效"}, status_code=404)
         root = settings.data_root / "releases" / release_id
         try:
-            manifest = verify_manifest(root)
+            manifest = await run_in_threadpool(verify_manifest, root)
         except (OSError, BuildError):
             return JSONResponse({"error": "版本不存在或校验失败"}, status_code=404)
         files = sorted(name for name in manifest["artifact_sha256"] if name.startswith(("smartdns/", "mihomo/", "reports/")))
@@ -1295,7 +1306,7 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
         if not path.is_relative_to(root.resolve()) or not path.is_file() or path.is_symlink():
             return JSONResponse({"error": "文件不存在"}, status_code=404)
         try:
-            verify_manifest(root)
+            await run_in_threadpool(verify_manifest, root)
         except (OSError, BuildError):
             return JSONResponse({"error": "版本校验失败，拒绝下载"}, status_code=409)
         return FileResponse(path, filename=path.name)
@@ -1311,19 +1322,25 @@ def create_app(settings: Settings | None = None, client_factory=None, start_work
             return JSONResponse({"error": "版本 ID 无效"}, status_code=404)
         root = settings.data_root / "releases" / release_id
         try:
-            manifest = verify_manifest(root)
+            manifest = await run_in_threadpool(verify_manifest, root)
         except (OSError, BuildError):
             return JSONResponse({"error": "版本不存在或校验失败"}, status_code=404)
-        total = sum((root / name).stat().st_size for name in manifest["artifact_sha256"])
-        if total > 128 * 1024 * 1024:
+        def build_bundle():
+            total = sum((root / name).stat().st_size for name in manifest["artifact_sha256"])
+            if total > 128 * 1024 * 1024:
+                return None
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                for name in sorted(manifest["artifact_sha256"]):
+                    archive.write(root / name, f"rules/{name}")
+                archive.writestr("rules/manifest.json", (root / "manifest.json").read_bytes())
+            output.seek(0)
+            return output
+
+        output = await run_in_threadpool(build_bundle)
+        if output is None:
             return JSONResponse({"error": "完整规则包超过下载上限"}, status_code=413)
-        output = io.BytesIO()
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for name in sorted(manifest["artifact_sha256"]):
-                archive.write(root / name, f"rules/{name}")
-            archive.writestr("rules/manifest.json", (root / "manifest.json").read_bytes())
         from fastapi.responses import StreamingResponse
-        output.seek(0)
         return StreamingResponse(output, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="rules-{release_id}.zip"'})
 
     return app

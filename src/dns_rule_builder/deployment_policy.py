@@ -93,8 +93,11 @@ def compare_releases(left: dict | None, right: dict, *, full_details: bool = Fal
     # sources.yaml contains the routinely refreshed upstream revision; compare its
     # semantic source descriptors below instead of its whole-file hash.
     configs = lambda x: {k: v for k, v in x["config_identity"].items() if k != "config/sources.yaml"}
-    if configs(a) != configs(b):
-        reasons.append("类别开关、策略、优先级或规则配置变化")
+    old_configs, new_configs = configs(a), configs(b)
+    changed_configs = sorted(k for k in old_configs.keys() | new_configs.keys()
+                             if k not in old_configs or k not in new_configs or old_configs[k] != new_configs[k])
+    if changed_configs:
+        reasons.append("配置文件变化：" + "、".join(changed_configs))
     source_profiles = lambda x: {sid: {k: row.get(k) for k in ("repository", "kind", "adapter_version", "selected_refs")}
                                  for sid, row in x["sources"].items()}
     if source_profiles(a) != source_profiles(b) or a.get("source_license_provenance") != b.get("source_license_provenance"):
@@ -103,9 +106,15 @@ def compare_releases(left: dict | None, right: dict, *, full_details: bool = Fal
         reasons.append("强制直连或自动部署语义配置变化")
     if any(a[k] != b[k] for k in ("source_approvals_sha256", "approved_exclusions_sha256", "shared_domain_reviews_sha256", "unsupported_dispositions_sha256")):
         reasons.append("来源审核、排除、共享域名或不支持规则处置变化")
-    category_shape = lambda rows: {k: {f: row.get(f) for f in ("provider_name", "policy_group", "priority", "source_file")} for k, row in rows.items()}
-    if category_shape(old_categories) != category_shape(new_categories) or strategy:
-        reasons.append("启用类别、分流策略或优先级变化")
+    if old_categories.keys() != new_categories.keys():
+        reasons.append("启用类别变化")
+    common_categories = old_categories.keys() & new_categories.keys()
+    for field, label in (("policy_group", "类别分流策略"), ("priority", "类别优先级"),
+                         ("provider_name", "类别 Provider 名称"), ("source_file", "类别来源文件")):
+        if any(old_categories[k].get(field) != new_categories[k].get(field) for k in common_categories):
+            reasons.append(label + "变化")
+    if strategy:
+        reasons.append("规则分流策略变化")
     total = len(added) + len(removed)
     if total > 50 and (not before or total * 100 > len(before) * 10):
         reasons.append("总体规则增删超过 10% 且超过 50 条")

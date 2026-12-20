@@ -87,6 +87,29 @@ def test_regular_revision_custom_domains_and_notes_are_routine_but_config_and_so
     assert compare_releases(left, right)["decision"] == "approval_required"
 
 
+def test_operational_config_and_category_source_changes_are_reported_precisely():
+    left = manifest()
+    right = changed(left, 5)
+    right["identity_inputs"]["config_identity"]["config/target-agent-nas.example.yaml"] = "new"
+    left["category_status"][0]["source_file"] = ["old"]
+    right["category_status"][0]["source_file"] = ["new"]
+    result = compare_releases(left, right)
+    assert result["decision"] == "approval_required"
+    assert result["reasons"] == ["配置文件变化：config/target-agent-nas.example.yaml", "类别来源文件变化"]
+    assert result["strategy_change_count"] == result["category_strategy_change_count"] == 0
+
+
+@pytest.mark.parametrize("field,label", [("policy_group", "类别分流策略"), ("priority", "类别优先级"),
+                                        ("provider_name", "类别 Provider 名称")])
+def test_category_changes_report_actual_field(field, label):
+    left = manifest()
+    right = changed(left)
+    right["category_status"][0][field] = "changed"
+    result = compare_releases(left, right)
+    assert result["decision"] == "approval_required"
+    assert label + "变化" in result["reasons"]
+
+
 def test_missing_baseline_old_manifest_and_hard_gates_block_automation():
     left = manifest()
     right = changed(left)
