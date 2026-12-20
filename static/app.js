@@ -32,9 +32,12 @@
     finally{button.disabled=false;button.textContent=original;button.removeAttribute("aria-busy");}
   }
   const diffRequests=new Map();
-  function getReleaseDiff(releaseId,requestId=null){
+  function diffKey(releaseId,requestId=null){
     const observed=state.data?.deployment?.actual_status;
-    const key=JSON.stringify([releaseId,requestId,observed?.observed_at,observed?.targets]);
+    return JSON.stringify([releaseId,requestId,observed?.observed_at,observed?.targets]);
+  }
+  function getReleaseDiff(releaseId,requestId=null){
+    const key=diffKey(releaseId,requestId);
     if(!diffRequests.has(key)){
       const flight=request(`/api/diff?release_id=${encodeURIComponent(releaseId)}`).then(result=>{
         if(result.release_id!==releaseId)throw new Error("返回的差异版本与当前选择不一致");
@@ -483,7 +486,34 @@
     if(reprepareButton){reprepareButton.disabled=(!selected&&!candidate)||deploymentBusy||!d.configured;reprepareButton.textContent=selected?`重新检查所选版本 ${versionName(selected.release_id)}`:candidate?`重新检查当前候选 ${versionName(candidate)}`:"重新检查当前候选";}
     const successful=(d.deployments||[]).filter(p=>["succeeded","rolling_back","manual_intervention"].includes(p.phase)&&p.release_id&&p.request_id).sort((a,b)=>String(b.task_updated_at||"").localeCompare(String(a.task_updated_at||"")));rollbackSelect.replaceChildren();if(!successful.length){const option=document.createElement("option");option.value="";option.textContent="暂无可回退记录";rollbackSelect.append(option);}else successful.forEach((p,index)=>{const option=document.createElement("option");option.value=p.request_id;option.textContent=`${p.phase==="manual_intervention"?"中断待恢复 · ":""}${versionName(p.release_id)} · ${displayTime(p.task_updated_at)}`;option.selected=state.rollbackExplicit?p.request_id===priorRollback:index===0;rollbackSelect.append(option);});const recovery=successful.find(p=>p.request_id===rollbackSelect.value)?.phase==="manual_intervention";rollbackButton.textContent=recovery?"恢复中断部署":"回退最近部署";rollbackButton.disabled=!successful.length||deploymentBusy;rollbackReason.textContent=deploymentBusy?(activeUpdate?taskLabel(activeUpdate.kind)+"："+statusText(activeUpdate.status):"目标操作正在运行。"):recovery?"先验证本次中断证据，再恢复两端原版本；证据不匹配时停止。":successful.length?`将回退到${state.rollbackExplicit?"所选部署记录":"最近一次成功部署"}的旧版本。`:"没有已完成部署记录。";
     records.replaceChildren();const rows=[...(d.preparations||[]).map(p=>({...p,kind:"准备"})),...(d.deployments||[]).map(p=>({...p,kind:"部署"}))].sort((a,b)=>String(b.task_updated_at||"").localeCompare(String(a.task_updated_at||""))).slice(0,12);if(!rows.length){records.innerHTML='<p class="empty-state">尚无部署操作。</p>';}else rows.forEach(p=>{const row=document.createElement("div");row.className=`task-row ${p.phase||""}`;const title=document.createElement("strong");const phase=p.application_result?.phase||p.phase;const phaseLabel=({auto_deployed:"已自动部署",approval_required:"等待批准",unchanged:"无需更新",validated:"已检查，等待处理",succeeded:"已部署",failed:"失败",rolled_back:"已回退"})[phase]||"处理中";title.textContent=`${p.kind} · ${phaseLabel} · ${versionName(p.release_id)}`;const details=document.createElement("p");details.textContent=p.error||p.rollback_cause||p.application_result?.reason||p.intent?.operation||`请求 ${p.request_id}`;row.append(title,details);records.append(row);});
-    const diffBox=$("#deployment-diff"),diffRelease=selected?.release_id||candidate,diffIdentity=diffRelease?`${diffRelease}|${observed?.observed_at||"unknown"}|${JSON.stringify(observed?.targets||{})}`:null;if(currentWorkspace==="settings"&&diffRelease&&state.diffIdentity!==diffIdentity&&state.diffPending!==diffIdentity){state.diffPending=diffIdentity;state.diff=null;diffBox.textContent="正在读取所选版本的规则差异，请稍候…";getReleaseDiff(diffRelease,selected?.request_id||null).then(result=>{if(state.diffPending!==diffIdentity)return;if(result.release_id!==diffRelease)throw new Error("返回的差异版本与当前选择不一致");state.diff=result;state.diffIdentity=diffIdentity;renderDeployment();}).catch(error=>{if(state.diffPending===diffIdentity){state.diffPending=null;diffBox.textContent=`差异读取失败：${error.message} `;const retry=document.createElement("button");retry.textContent="重试";retry.onclick=()=>renderDeployment();diffBox.append(retry);}});}if(!diffRelease){diffBox.textContent="完成检查后显示与两端当前版本的差异。";}else if(state.diff?.release_id===diffRelease){const diff=state.diff;deployButton.disabled=deployButton.disabled||diff.unchanged;const observedAt=diff.baseline_observed_at?`（读回 ${displayTime(diff.baseline_observed_at)}）`:"";if(!diff.comparison_available){diffBox.textContent=`${diff.baseline_label}${observedAt}。候选规则 ${diff.rule_count} 条。${(diff.reasons||[]).join("；")}`;diffBox.dataset.detail="";}else{diffBox.replaceChildren();const summary=document.createElement("p");summary.textContent=`${diff.baseline_label}${observedAt} ${versionName(diff.baseline_release_id)}：新增 ${diff.added_count} 条，删除 ${diff.removed_count} 条，策略变化 ${diff.strategy_change_count} 条。${diff.unchanged?"无需更新":({auto_allowed:"常规更新",approval_required:"等待批准",blocked:"检查未通过"}[diff.decision]||"")}：${(diff.reasons||[]).join("；")}`;diffBox.append(summary);const detail=document.createElement("details"),title=document.createElement("summary"),pre=document.createElement("pre");title.textContent="查看差异明细";pre.textContent=JSON.stringify({added_rules:diff.added_rules,removed_rules:diff.removed_rules,strategy_changes:diff.strategy_changes,category_strategy_changes:diff.category_strategy_changes},null,2);detail.append(title,pre);diffBox.append(detail);}}
+    const diffBox=$("#deployment-diff"),diffRelease=selected?.release_id||candidate;
+    const requestId=selected?.request_id||null;
+    const diffIdentity=diffRelease?diffKey(diffRelease,requestId):null;
+    if(state.diffIdentity!==diffIdentity){
+      state.diffIdentity=null;
+      state.diff=null;
+    }
+    if(state.diffPending!==diffIdentity)state.diffPending=null;
+    if(currentWorkspace==="settings"&&diffRelease&&state.diffIdentity!==diffIdentity&&state.diffPending!==diffIdentity){
+      state.diffPending=diffIdentity;
+      diffBox.textContent="正在读取所选版本的规则差异，请稍候…";
+      getReleaseDiff(diffRelease,requestId).then(result=>{
+        if(state.diffPending!==diffIdentity)return;
+        state.diffPending=null;
+        state.diff=result;
+        state.diffIdentity=diffIdentity;
+        renderDeployment();
+      }).catch(error=>{
+        if(state.diffPending!==diffIdentity)return;
+        state.diffPending=null;
+        diffBox.textContent=`差异读取失败：${error.message} `;
+        const retry=document.createElement("button");
+        retry.textContent="重试";
+        retry.onclick=()=>renderDeployment();
+        diffBox.append(retry);
+      });
+    }
+    if(!diffRelease){diffBox.textContent="完成检查后显示与两端当前版本的差异。";}else if(state.diff?.release_id===diffRelease){const diff=state.diff;deployButton.disabled=deployButton.disabled||diff.unchanged;const observedAt=diff.baseline_observed_at?`（读回 ${displayTime(diff.baseline_observed_at)}）`:"";if(!diff.comparison_available){diffBox.textContent=`${diff.baseline_label}${observedAt}。候选规则 ${diff.rule_count} 条。${(diff.reasons||[]).join("；")}`;diffBox.dataset.detail="";}else{diffBox.replaceChildren();const summary=document.createElement("p");summary.textContent=`${diff.baseline_label}${observedAt} ${versionName(diff.baseline_release_id)}：新增 ${diff.added_count} 条，删除 ${diff.removed_count} 条，策略变化 ${diff.strategy_change_count} 条。${diff.unchanged?"无需更新":({auto_allowed:"常规更新",approval_required:"等待批准",blocked:"检查未通过"}[diff.decision]||"")}：${(diff.reasons||[]).join("；")}`;diffBox.append(summary);const detail=document.createElement("details"),title=document.createElement("summary"),pre=document.createElement("pre");title.textContent="查看差异明细";pre.textContent=JSON.stringify({added_rules:diff.added_rules,removed_rules:diff.removed_rules,strategy_changes:diff.strategy_changes,category_strategy_changes:diff.category_strategy_changes},null,2);detail.append(title,pre);diffBox.append(detail);}}
   }
   const versionName=id=>!id||id==="unknown"?"未知":state.data?.version_names?.[id]||(state.data?.releases||[]).find(row=>row.release_id===id)?.display_version||"版本名称未知";
   let sessionBaseline=null;
@@ -830,8 +860,12 @@
     }catch(error){if(serial===lookupSequence)box.textContent=error.message;}
   };
   function renderReleases(){
-    const releases=state.data.releases||[],detail=$("#candidate-detail"),links=$("#report-links"),history=$("#release-history");links.replaceChildren();history.replaceChildren();$("#candidate-downloads").replaceChildren();
+    const releases=state.data.releases||[],detail=$("#candidate-detail"),links=$("#report-links"),history=$("#release-history");links.replaceChildren();history.replaceChildren();
     const candidateId=state.data.candidate_release_id,current=releases.find(item=>item.release_id===candidateId);
+    if(downloadsRelease!==current?.release_id){
+      downloadsRelease=null;
+      $("#candidate-downloads").replaceChildren();
+    }
     if(!current){detail.textContent=releases.length?"最近下载的规则不是当前候选（输入快照已过期或候选未提升）。":"还没有下载过规则版本。";detail.className="candidate-detail empty-state";$("#candidate-short").textContent=candidateId?versionName(candidateId):"尚无";$("#candidate-time").textContent=candidateId?"当前候选版本":"等待首个校验版本";appendLatestBuild(detail);if(releases.length){const heading=document.createElement("p");heading.className="eyebrow";heading.textContent="已校验历史版本（非候选）";history.append(heading);releases.forEach(item=>{const row=document.createElement("div");row.className="release-row";const id=document.createElement("span");id.className="candidate-id";id.textContent=versionName(item.release_id);const time=document.createElement("small");time.textContent=displayTime(item.created_at);row.append(id,time);history.append(row);});}return;}
     const manifest=current.metadata?.manifest||{};$("#candidate-short").textContent=versionName(current.release_id);$("#candidate-time").textContent=`CI 完成 ${displayTime(current.metadata?.completed_at)}`;
     detail.replaceChildren();detail.className="candidate-detail";const id=document.createElement("div");id.className="candidate-id";id.textContent=current.release_id;id.title="内部校验标识";const technical=document.createElement("details"),summary=document.createElement("summary");summary.textContent="内部校验标识";technical.append(summary,id);detail.append(technical);const stats=document.createElement("div");stats.className="candidate-stats";[["规则",manifest.statistics?.rule_count??"—"],["分类",(manifest.category_count??Object.keys(manifest.category_status||{}).length)||"—"],["来源",current.metadata?.origin||"历史记录"]].forEach(([label,value])=>{const box=document.createElement("div");box.className="stat";const strong=document.createElement("strong");strong.textContent=value;const small=document.createElement("span");small.textContent=label;box.append(strong,small);stats.append(box);});detail.append(stats);
@@ -840,7 +874,7 @@
     const runtime=document.createElement("p");runtime.className="small muted";runtime.append(document.createTextNode("设备运行状态以"));const deploymentLink=document.createElement("a");deploymentLink.href="#deployment";deploymentLink.textContent="部署工作区最近一次目标读回";runtime.append(deploymentLink,document.createTextNode("为准。"));detail.append(runtime);
     const blockers=manifest.deployment_blockers||[];if(blockers.length){const review=document.createElement("details"),summary=document.createElement("summary"),list=document.createElement("ul");summary.textContent=`查看候选静态门禁原因（${blockers.length}）`;blockers.forEach(item=>{const li=document.createElement("li"),parts=[item.reason||"未分类原因"];if(item.domain)parts.push(`${item.match_type||"域名"} ${item.domain}`);if(item.categories?.length)parts.push(`类别：${item.categories.join("、")}`);if(item.entries?.length)parts.push(`审核项：${item.entries.join("、")}`);if(item.count!==undefined)parts.push(`数量：${item.count}`);if(item.category)parts.push(`类别：${item.category}`);li.textContent=parts.join(" · ");list.append(li);});review.append(summary,list);detail.append(review);}
     appendLatestBuild(detail,current);
-    if(downloadsDetails.open&&downloadsRelease!==current.release_id){downloadsRelease=current.release_id;loadCandidateDownloads(current.release_id);}
+    if(downloadsDetails.open)loadCandidateDownloads(current.release_id);
     ["statistics.json","shared-domains.json","excluded-rules.json","conflicts.json","unsupported.json","source-inventory.json"].forEach(name=>{const a=document.createElement("a");a.className="text-link";a.href=`/api/report/${current.release_id}/${name}`;a.textContent=name.replace(".json","");links.append(a);});
 
     const previous=releases.filter(item=>item.release_id!==current.release_id);if(previous.length){const heading=document.createElement("p");heading.className="eyebrow";heading.textContent="此前校验版本";history.append(heading);previous.forEach(item=>{const row=document.createElement("div");row.className="release-row";const id=document.createElement("span");id.className="candidate-id";id.textContent=versionName(item.release_id);const time=document.createElement("small");time.textContent=displayTime(item.created_at);row.append(id,time);history.append(row);});}
@@ -925,7 +959,7 @@
     if(revision!==state.editRevision)throw new Error("修改已更新，请重新核对后发布");
     return request("/api/deployment/generate",{method:"POST",body:"{}"});},"已开始生成和检查，需批准时会在此提示。");}
   $("#reprepare-deployment").addEventListener("click",()=>runDeploymentAction(async()=>{const prep=(state.data.deployment?.preparations||[]).find(item=>item.request_id===$("#prepared-request").value);const releaseId=prep?.release_id||state.data.candidate_release_id;if(!releaseId)throw new Error("请选择需要重新检查的版本");return request("/api/deployment/reprepare",{method:"POST",body:JSON.stringify({release_id:releaseId})});},"该固定版本的双目标准备已排队；不会激活服务。"));
-  $("#manual-deployment").addEventListener("click",()=>{const requestId=$("#prepared-request").value;return runDeploymentAction(async()=>{if(!requestId)throw new Error("请先生成并应用规则");const prep=(state.data.deployment?.preparations||[]).find(item=>item.request_id===requestId);if(!prep)throw new Error("准备记录已不存在，请刷新并重新选择");const diff=await getReleaseDiff(prep.release_id,requestId);const current=(state.data.deployment?.preparations||[]).find(item=>item.request_id===requestId);if(!state.data.deployment?.deployment_enabled||!current||current.release_id!==prep.release_id||current.phase!=="validated"||current.deployment_phase||!(Date.parse(current.expires_at)>Date.now())||$("#prepared-request").value!==requestId)throw new Error("所选准备记录已变化或过期，请重新检查后批准");if(diff.release_id!==prep.release_id)throw new Error("差异版本与所选准备记录不一致，请刷新后重试");if(diff.unchanged)throw new Error("两端已运行此版本，无需部署");state.diff=diff;state.diffIdentity=null;const release=(state.data.release_history||state.data.releases||[]).find(item=>item.release_id===prep.release_id),dataCommit=release?.data_commit||"版本记录缺失",old=state.data.synced_commit&&dataCommit!==state.data.synced_commit;const changes=diff.comparison_available?`与两端版本 ${versionName(diff.baseline_release_id)} 对比：新增 ${diff.added_count}，删除 ${diff.removed_count}，策略变化 ${diff.strategy_change_count}。`:`${diff.baseline_label||"没有可验证的实际版本基线"}。需要先人工检查并重新准备此固定版本。`;const attention=diff.decision==="blocked"?`人工检查提示：${(diff.reasons||[]).join("；")}`:"";const dirty=state.browserDirty||state.data.dirty;const prompt=`准备激活版本 ${versionName(prep.release_id)}。${changes}${attention}${old?`该版本与最近同步的规则数据不同。`:""}${dirty?"页面或服务器草稿有未同步修改；仍要部署这个旧候选吗？":""}${old||dirty?"如果确认使用，请明确选择继续。":""}继续部署？`;if(!confirm(prompt))return null;if(!(Date.parse(current.expires_at)>Date.now()))throw new Error("准备记录已过期，请重新检查后批准");return request("/api/deployment/manual",{method:"POST",body:JSON.stringify({request_id:requestId})});},"部署任务已排队；系统会读回两端状态，失败时尝试回退。");});
+  $("#manual-deployment").addEventListener("click",()=>{const requestId=$("#prepared-request").value;return runDeploymentAction(async()=>{if(!requestId)throw new Error("请先生成并应用规则");const prep=(state.data.deployment?.preparations||[]).find(item=>item.request_id===requestId);if(!prep)throw new Error("准备记录已不存在，请刷新并重新选择");const reviewedKey=diffKey(prep.release_id,requestId);const diff=await getReleaseDiff(prep.release_id,requestId);if(reviewedKey!==diffKey(prep.release_id,requestId))throw new Error("主备状态已刷新，请重新核对差异");const current=(state.data.deployment?.preparations||[]).find(item=>item.request_id===requestId);if(!state.data.deployment?.deployment_enabled||!current||current.release_id!==prep.release_id||current.phase!=="validated"||current.deployment_phase||!(Date.parse(current.expires_at)>Date.now())||$("#prepared-request").value!==requestId)throw new Error("所选准备记录已变化或过期，请重新检查后批准");if(diff.release_id!==prep.release_id)throw new Error("差异版本与所选准备记录不一致，请刷新后重试");if(diff.unchanged)throw new Error("两端已运行此版本，无需部署");const release=(state.data.release_history||state.data.releases||[]).find(item=>item.release_id===prep.release_id),dataCommit=release?.data_commit||"版本记录缺失",old=state.data.synced_commit&&dataCommit!==state.data.synced_commit;const changes=diff.comparison_available?`与两端版本 ${versionName(diff.baseline_release_id)} 对比：新增 ${diff.added_count}，删除 ${diff.removed_count}，策略变化 ${diff.strategy_change_count}。`:`${diff.baseline_label||"没有可验证的实际版本基线"}。需要先人工检查并重新准备此固定版本。`;const attention=diff.decision==="blocked"?`人工检查提示：${(diff.reasons||[]).join("；")}`:"";const dirty=state.browserDirty||state.data.dirty;const prompt=`准备激活版本 ${versionName(prep.release_id)}。${changes}${attention}${old?`该版本与最近同步的规则数据不同。`:""}${dirty?"页面或服务器草稿有未同步修改；仍要部署这个旧候选吗？":""}${old||dirty?"如果确认使用，请明确选择继续。":""}继续部署？`;if(!confirm(prompt))return null;if(!(Date.parse(current.expires_at)>Date.now()))throw new Error("准备记录已过期，请重新检查后批准");return request("/api/deployment/manual",{method:"POST",body:JSON.stringify({request_id:requestId})});},"部署任务已排队；系统会读回两端状态，失败时尝试回退。");});
   $("#rollback-deployment").addEventListener("click",()=>runDeploymentAction(async()=>{const requestId=$("#rollback-request").value;if(!requestId)throw new Error("暂无可回退部署");if(!confirm("将两个目标回退到这次部署记录的旧版本，并验证读回。继续？"))return null;return request("/api/deployment/rollback",{method:"POST",body:JSON.stringify({request_id:requestId})});},"人工回退任务已排队。"));
   $("#prepared-request").addEventListener("change",()=>{state.preferredPreparationRequest=null;renderDeployment();});$("#rollback-request").addEventListener("change",()=>{state.rollbackExplicit=true;renderDeployment();});
   async function poll(taskIds=null){
@@ -1005,13 +1039,35 @@
   const downloadsDetails=$(".download-list");
   let downloadsRelease=null;
   downloadsDetails.addEventListener("toggle",()=>{
-    const releaseId=state.data?.candidate_release_id;
-    if(downloadsDetails.open&&releaseId&&downloadsRelease!==releaseId){
-      downloadsRelease=releaseId;
-      loadCandidateDownloads(releaseId).catch(()=>{downloadsRelease=null;});
-    }
+    if(downloadsDetails.open)loadCandidateDownloads(state.data?.candidate_release_id);
   });
-  async function loadCandidateDownloads(releaseId){try{const data=await request(`/api/files/${releaseId}`),box=$("#candidate-downloads");box.replaceChildren();const bundle=document.createElement("a");bundle.className="text-link";bundle.href=data.bundle;bundle.textContent="完整规则包 ZIP";box.append(bundle);data.files.forEach(path=>{const a=document.createElement("a");a.className="text-link";a.href=`/api/file/${releaseId}/${path.split("/").map(encodeURIComponent).join("/")}`;a.download=path.split("/").at(-1);a.textContent=path;box.append(a);});}catch(error){downloadsRelease=null;notice(error.message,true);}}
+  async function loadCandidateDownloads(releaseId){
+    if(!releaseId||downloadsRelease===releaseId)return;
+    downloadsRelease=releaseId;
+    const box=$("#candidate-downloads");
+    box.textContent="正在读取文件列表…";
+    try{
+      const data=await request(`/api/files/${releaseId}`);
+      if(downloadsRelease!==releaseId)return;
+      const bundle=document.createElement("a");
+      bundle.className="text-link";
+      bundle.href=data.bundle;
+      bundle.textContent="完整规则包 ZIP";
+      box.replaceChildren(bundle);
+      for(const path of data.files){
+        const a=document.createElement("a");
+        a.className="text-link";
+        a.href=`/api/file/${releaseId}/${path.split("/").map(encodeURIComponent).join("/")}`;
+        a.download=path.split("/").at(-1);
+        a.textContent=path;
+        box.append(a);
+      }
+    }catch(error){
+      if(downloadsRelease!==releaseId)return;
+      downloadsRelease=null;
+      box.textContent=error.message+"，请重新展开以重试。";
+    }
+  }
   $("#logout").addEventListener("click",async()=>{try{await request("/logout",{method:"POST",body:""});location.assign("/login");}catch(error){notice(error.message,true);}});
   window.addEventListener("beforeunload",event=>{
     if(!state.browserDirty&&!draftFlight)return;
