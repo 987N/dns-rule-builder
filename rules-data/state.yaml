@@ -93,6 +93,10 @@ rules:
   match_type: EXACT
   category: docker
   note: mTeam种子下载
+- domain: amazon.co.jp
+  match_type: EXACT
+  category: foreign_general
+  policy_group: Adult
 force_direct: []
 approved_exclusions:
 - category: claude
