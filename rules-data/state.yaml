@@ -94,7 +94,7 @@ rules:
   category: docker
   note: mTeam种子下载
 - domain: amazon.co.jp
-  match_type: EXACT
+  match_type: SUFFIX
   category: foreign_general
   policy_group: Adult
 force_direct: []
